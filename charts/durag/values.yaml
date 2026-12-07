@@ -79,6 +79,19 @@ consumer:
       memory: "512Mi"
   nodeSelector: {}
 
+# Document parsing & chunking runtime settings (Phase 3.9)
+parser:
+  pdfBackend: "native" # "native" (pdfplumber/pypdf) or "docling" (ML layout extraction)
+  chunkMaxChars: 1200
+  chunkOverlapChars: 150
+  minExtractedChars: 20
+  minExtractionConfidence: "0.5"
+  modelCache:
+    enabled: false
+    size: "5Gi"
+    storageClassName: ""
+    mountPath: "/home/durag/.cache/huggingface"
+
 pollingWorker:
   enabled: false
   type: "Deployment" # Deployment or CronJob

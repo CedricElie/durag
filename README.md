@@ -2,7 +2,7 @@
 
 **durag** is a private, long-lived, knowledge base for operational documents. It collects supported PDF, Word, and Excel documents from email attachments and manual uploads, preserves their provenance, and makes them searchable for cited answers and summaries.
 
-> **Status:** In active development — **Phase 0** (Kind bootstrap, Helm scaffolding, CI/validation, SOPS), **Phase 1** (MinIO, PostgreSQL/`pgvector`, NATS JetStream, schema migrations, backups), and **Phase 2** (core ingestion service, `durag import` CLI, idempotent NATS event consumer worker, Helm packaging & live E2E tests) are complete. Next up: **Phase 3** (document parsing and chunking). Do not commit plaintext credentials or private documents to this repository.
+> **Status:** In active development — **Phase 0** (Kind bootstrap, Helm scaffolding, CI/validation, SOPS), **Phase 1** (MinIO, PostgreSQL/`pgvector`, NATS JetStream, schema migrations, backups), **Phase 2** (core ingestion service, `durag import` CLI, idempotent NATS event consumer), and **Phase 3** (PDF/DOCX/XLSX parsers, pluggable Docling adapter, extraction quality gate, structure-aware chunking & chunk persistence) are complete. Next up: **Phase 4** (search index and hybrid retrieval). Do not commit plaintext credentials or private documents to this repository.
 
 ## What it should do
 
@@ -25,7 +25,7 @@
 | Event queue | NATS JetStream (file-backed PVC, Helm subchart) |
 | Ingestion API & CLI | FastAPI + Uvicorn + Click (`durag import`, `durag serve-ingestion`, `durag run-consumer`) |
 | Email ingestion | `google-api-python-client` (Gmail), `msal` + `requests` (Microsoft Graph), `imaplib` (generic IMAP) |
-| Parsing | Docling (evaluating); Unstructured and LlamaParse as alternatives |
+| Parsing | Native local (`pdfplumber`/`pypdf`, `python-docx`, `openpyxl`) + pluggable `Docling` PDF adapter ([evaluation](docs/parser-evaluation.md)) |
 | LLM | Ollama (local default) / OpenAI API (optional) |
 | Orchestration | LlamaIndex (optional) |
 | Deployment & Releases | Kubernetes via Helm (`oci://ghcr.io/cedricelie/charts/durag`, SemVer GitHub Releases) |
@@ -78,8 +78,8 @@ helm dependency build ./charts/durag
 ./scripts/validate.sh
 
 # 4. Build and push the durag container image to the local Kind registry
-docker build -t localhost:5001/durag:0.3.0 .
-docker push localhost:5001/durag:0.3.0
+docker build -t localhost:5001/durag:0.4.0 .
+docker push localhost:5001/durag:0.4.0
 
 # 5. Deploy durag (MinIO, PostgreSQL/pgvector, NATS, Ingestion API, Event Consumer, Backups)
 helm upgrade --install durag ./charts/durag \
@@ -123,7 +123,7 @@ Each SemVer tag (`vX.Y.Z`) automatically publishes a packaged chart to GitHub Re
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 0.3.0 \
+  --version 0.4.0 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \
@@ -134,9 +134,10 @@ helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
 
 1. Review the [architecture document](docs/architecture.md)
 2. Review the [work breakdown structure (WBS)](docs/wbs.md)
-3. Review the [Day-0 cluster setup guide](day-0/README.md)
-4. Follow the [Operator How-To Guide](docs/how-to.md) for detailed manual installation, SOPS secrets, verification, and Day-2 operations
-5. Weigh in on the [open decisions](#open-decisions) above
+3. Review the [parser evaluation report](docs/parser-evaluation.md)
+4. Review the [Day-0 cluster setup guide](day-0/README.md)
+5. Follow the [Operator How-To Guide](docs/how-to.md) for detailed manual installation, SOPS secrets, verification, and Day-2 operations
+6. Weigh in on the [open decisions](#open-decisions) above
 
 ## Contributors
 

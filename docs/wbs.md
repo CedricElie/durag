@@ -68,24 +68,24 @@ Build the shared ingestion pipeline that every document source (CLI, Web UI, pol
 
 ---
 
-## Phase 3 — Document parsing and chunking
+## Phase 3 — Document parsing and chunking ✅ *(Completed — v0.4.0)*
 
 Extract structured content from documents and partition into searchable chunks, managed within the Helm-packaged worker environment.
 
-| ID | Task | Deliverable | Depends on |
-|---|---|---|---|
-| 3.1 | Evaluate Docling vs. Unstructured vs. LlamaParse against representative test documents | Comparison report with quality scores | 0.9 |
-| 3.2 | Implement parser interface (abstract adapter pattern) | Swappable parser behind a common API | 0.5 |
-| 3.3 | Implement chosen parser adapter (Docling first) for PDF | PDF → structured elements with page/heading metadata | 3.1, 3.2 |
-| 3.4 | Implement parser adapter for DOCX | DOCX → structured elements with heading/section metadata | 3.2 |
-| 3.5 | Implement parser adapter for XLSX | XLSX → per-sheet table records with headers and row ranges | 3.2 |
-| 3.6 | Implement quality gate: detect empty, encrypted, or low-confidence extraction | Documents flagged as `needs_review` | 3.3–3.5 |
-| 3.7 | Implement structure-aware chunking with overlap and metadata attachment | Chunks with document_id, page, section, provenance, dates | 3.3–3.5 |
-| 3.8 | Wire parser + chunker into the event consumer worker | Event → parse → chunk pipeline working end-to-end | 2.6, 3.7 |
-| 3.9 | Configure parser runtime dependencies / sidecar in worker Helm template and values | Parser runtime resource allocations and models configured via Helm | 3.3, 0.2, 0.6 |
-| 3.10 | Write parser quality tests against the evaluation corpus | Tests assert minimum extraction coverage | 3.8 |
+| ID | Status | Task | Deliverable | Depends on |
+|---|---|---|---|---|
+| 3.1 | Done | Evaluate Docling vs. Unstructured vs. LlamaParse against representative test documents | Comparison report with quality scores ([docs/parser-evaluation.md](parser-evaluation.md)) | 0.9 |
+| 3.2 | Done | Implement parser interface (abstract adapter pattern) | Swappable `DocumentParser` & `ParserRegistry` in `src/durag/parsing/base.py` | 0.5 |
+| 3.3 | Done | Implement chosen parser adapter (PDF native default + pluggable Docling adapter) | `src/durag/parsing/pdf_parser.py` (`pdfplumber`/`pypdf`) + `docling_parser.py` (`DURAG_PDF_PARSER=docling`) | 3.1, 3.2 |
+| 3.4 | Done | Implement parser adapter for DOCX | `src/durag/parsing/docx_parser.py` (`python-docx` preserving heading hierarchy & tables) | 3.2 |
+| 3.5 | Done | Implement parser adapter for XLSX | `src/durag/parsing/xlsx_parser.py` (`openpyxl` read-only/data-only per-sheet tables with headers & row ranges) | 3.2 |
+| 3.6 | Done | Implement quality gate: detect empty, encrypted, or low-confidence extraction | `src/durag/parsing/quality.py` flagging low-quality/encrypted/scanned docs as `needs_review` | 3.3–3.5 |
+| 3.7 | Done | Implement structure-aware chunking with overlap and metadata attachment | `src/durag/parsing/chunker.py` attaching `document_id`, page/sheet/section, provenance, and `parser_version` | 3.3–3.5 |
+| 3.8 | Done | Wire parser + chunker into the event consumer worker | `consumer.py` downloads from MinIO → parses → quality gates → chunks → persists to `document_chunks` (`002_add_parsed_status.sql`) | 2.6, 3.7 |
+| 3.9 | Done | Configure parser runtime dependencies / sidecar in worker Helm template and values | `parser.*` settings in `values.yaml`/`configmap.yaml` + optional `parser-cache-pvc.yaml` for Docling models | 3.3, 0.2, 0.6 |
+| 3.10 | Done | Write parser quality tests against the evaluation corpus | Corpus quality unit tests (`tests/test_parsing_quality.py`, 23 tests) + live K8s DOCX/XLSX/empty-PDF E2E `helm test` | 3.8 |
 
-**Exit criteria:** Importing a PDF/DOCX/XLSX produces metadata-rich chunks stored in the registry; low-quality documents are flagged; worker runs seamlessly via Helm release.
+**Exit criteria:** ✅ Importing a PDF/DOCX/XLSX produces metadata-rich chunks stored in `document_chunks`; low-quality/empty/encrypted documents are flagged `needs_review`; worker runs seamlessly via Helm release.
 
 ---
 
@@ -246,21 +246,23 @@ charts/durag/
 ├── secrets.example.yaml             # Example SOPS-compatible secrets file
 ├── files/
 │   └── migrations/
-│       └── 001_initial_schema.sql   # PostgreSQL metadata registry schema & pgvector HNSW/tsvector indexes
+│       ├── 001_initial_schema.sql   # PostgreSQL metadata registry schema & pgvector HNSW/tsvector indexes
+│       └── 002_add_parsed_status.sql # Adds 'parsed' lifecycle status between 'processing' and 'indexed'
 ├── templates/
 │   ├── _helpers.tpl                 # Standard labels, naming helpers, and secret resolution helpers
 │   ├── serviceaccount.yaml          # Dedicated durag ServiceAccount
 │   ├── resourcequota.yaml           # Namespace ResourceQuota definitions
 │   ├── limitrange.yaml              # Namespace container LimitRange defaults
 │   ├── secrets.yaml                 # Helm-managed SOPS-compatible Secret (durag-secrets)
-│   ├── configmap.yaml               # Shared cluster configuration (MinIO, PostgreSQL, NATS)
+│   ├── configmap.yaml               # Shared cluster configuration (MinIO, PostgreSQL, NATS, Parser)
 │   ├── db-migrations-configmap.yaml # Bundles files/migrations/*.sql for the migration Job
 │   ├── db-migrate-job.yaml          # Helm hook (weight 0): idempotent PostgreSQL schema migrations
 │   ├── nats-init-job.yaml           # Helm hook (weight 1): durable NATS JetStream stream setup
 │   ├── minio-provision-job.yaml     # Helm hook (weight 2): bucket, versioning, IAM, and notifications
 │   ├── ingestion-deployment.yaml    # Ingestion Service FastAPI Deployment (Phase 2)
 │   ├── ingestion-service.yaml       # Ingestion ClusterIP Service (port 8000, Phase 2)
-│   ├── event-consumer-deployment.yaml # Idempotent NATS JetStream Event Consumer Deployment (Phase 2)
+│   ├── event-consumer-deployment.yaml # Idempotent NATS JetStream Event Consumer & Parser Worker (Phases 2–3)
+│   ├── parser-cache-pvc.yaml        # Optional PVC for Docling ML model cache (Phase 3.9)
 │   ├── backup-pvc.yaml              # Backup PVC + one-time WaitForFirstConsumer init Job (Phase 1)
 │   ├── backup-cronjobs.yaml         # Daily PostgreSQL pg_dump & MinIO mc mirror CronJobs (Phase 1)
 │   ├── tests/
@@ -307,7 +309,7 @@ helm test durag -n durag --logs
 
 # Package locally or install published OCI release (GHCR)
 helm package ./charts/durag --destination ./dist/
-helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.3.0 -n durag -f ./charts/durag/values-local.yaml
+helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.4.0 -n durag -f ./charts/durag/values-local.yaml
 ```
 
 ---

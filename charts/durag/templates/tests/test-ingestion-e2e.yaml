@@ -36,61 +36,108 @@ spec:
         - /opt/venv/bin/python
         - -c
         - |
-          import json, os, subprocess, sys, time, uuid
-          import httpx, psycopg
+          import json, os, subprocess, time, uuid
+          import docx, httpx, openpyxl, psycopg
 
           api_url = os.environ["DURAG_API_URL"]
           token = uuid.uuid4().hex
-          pdf_path = f"/tmp/e2e-{token}.pdf"
-          bad_path = f"/tmp/e2e-{token}-bad.pdf"
-          with open(pdf_path, "wb") as f:
-              f.write(f"%PDF-1.7\n%durag-e2e-{token}\n%%EOF\n".encode("utf-8"))
+          created_doc_ids = []
+          created_keys = []
+
+          def wait_for_status(doc_id, expected_statuses, timeout_s=25):
+              last = None
+              for _ in range(timeout_s):
+                  r = httpx.get(f"{api_url}/api/v1/documents/{doc_id}", timeout=10.0)
+                  r.raise_for_status()
+                  last = r.json()
+                  if last["status"] in expected_statuses:
+                      return last
+                  time.sleep(1)
+              raise AssertionError(f"Timed out waiting for {expected_statuses}, got {last}")
+
+          # 1. Create and import a real DOCX with headings, prose, and a table
+          docx_path = f"/tmp/e2e-runbook-{token}.docx"
+          d = docx.Document()
+          d.add_heading("October Incident Postmortem", level=1)
+          d.add_paragraph(f"Root cause analysis for run {token}: Redis connection pool exhaustion triggered cascading retries.")
+          tbl = d.add_table(rows=2, cols=2)
+          tbl.cell(0, 0).text = "Service"
+          tbl.cell(0, 1).text = "Impact"
+          tbl.cell(1, 0).text = "checkout-api"
+          tbl.cell(1, 1).text = "14 minutes elevated 503"
+          d.save(docx_path)
+
+          print("[*] 1. Importing valid DOCX via `durag import`...")
+          res = subprocess.run(["durag", "import", docx_path, "--tags", "e2e,phase3", "--json"], capture_output=True, text=True, check=True)
+          acc = json.loads(res.stdout)[0]
+          assert acc["status"] == "accepted", acc
+          docx_id, docx_key = acc["document_id"], acc["object_key"]
+          created_doc_ids.append(docx_id)
+          created_keys.append(docx_key)
+          assert docx_key.startswith("originals/docx/"), docx_key
+
+          # 2. Verify deduplication on identical DOCX
+          res_dup = subprocess.run(["durag", "import", docx_path, "--tags", "dup-check", "--json"], capture_output=True, text=True, check=True)
+          dup = json.loads(res_dup.stdout)[0]
+          assert dup["status"] == "duplicate" and dup["document_id"] == docx_id, dup
+          print("[+] DOCX accepted and duplicate detection verified.")
+
+          # 3. Create and import a real XLSX with headers and metric rows
+          xlsx_path = f"/tmp/e2e-metrics-{token}.xlsx"
+          wb = openpyxl.Workbook()
+          ws = wb.active
+          ws.title = "LatencySLA"
+          ws.append(["Service", "P99_ms", "Owner"])
+          ws.append(["ingestion-api", 42, f"platform-{token[:8]}"])
+          ws.append(["query-api", 118, "search-team"])
+          wb.save(xlsx_path)
+
+          print("[*] 2. Importing valid XLSX via `durag import`...")
+          res_x = subprocess.run(["durag", "import", xlsx_path, "--tags", "sla", "--json"], capture_output=True, text=True, check=True)
+          acc_x = json.loads(res_x.stdout)[0]
+          assert acc_x["status"] == "accepted", acc_x
+          xlsx_id, xlsx_key = acc_x["document_id"], acc_x["object_key"]
+          created_doc_ids.append(xlsx_id)
+          created_keys.append(xlsx_key)
+
+          # 4. Import a scanned/empty PDF (valid %PDF header, no extractable text) -> quality gate -> needs_review
+          empty_pdf_path = f"/tmp/e2e-empty-{token}.pdf"
+          with open(empty_pdf_path, "wb") as f:
+              f.write(f"%PDF-1.7\n%empty-scan-{token}\n%%EOF\n".encode("utf-8"))
+          print("[*] 3. Importing empty/image-only PDF to verify quality gate (needs_review)...")
+          res_p = subprocess.run(["durag", "import", empty_pdf_path, "--json"], capture_output=True, text=True, check=True)
+          acc_p = json.loads(res_p.stdout)[0]
+          assert acc_p["status"] == "accepted", acc_p
+          pdf_id, pdf_key = acc_p["document_id"], acc_p["object_key"]
+          created_doc_ids.append(pdf_id)
+          created_keys.append(pdf_key)
+
+          # 5. Spoofed PDF rejected at ingestion
+          bad_path = f"/tmp/e2e-bad-{token}.pdf"
           with open(bad_path, "wb") as f:
               f.write(b"not a real pdf")
+          res_bad = subprocess.run(["durag", "import", bad_path, "--json"], capture_output=True, text=True)
+          assert res_bad.returncode == 1 and json.loads(res_bad.stdout)[0]["status"] == "rejected"
+          print("[+] Spoofed PDF rejected at ingestion.")
 
-          print("[*] 1. Running `durag import` for valid PDF...")
-          res = subprocess.run(
-              ["durag", "import", pdf_path, "--tags", "e2e,phase2", "--json"],
-              capture_output=True, text=True, check=True,
-          )
-          accepted = json.loads(res.stdout)[0]
-          assert accepted["status"] == "accepted", accepted
-          doc_id = accepted["document_id"]
-          object_key = accepted["object_key"]
-          assert object_key.startswith("originals/pdf/"), object_key
-          print(f"[+] Accepted document id={doc_id} key={object_key}")
+          # 6. Wait for Event Consumer Worker to parse, chunk, and store rows
+          print("[*] 4. Waiting for Event Consumer Worker to parse DOCX, XLSX, and flag empty PDF...")
+          docx_final = wait_for_status(docx_id, {"parsed"})
+          xlsx_final = wait_for_status(xlsx_id, {"parsed"})
+          pdf_final = wait_for_status(pdf_id, {"needs_review"})
+          assert pdf_final["status_reason"], pdf_final
+          print(f"[+] Empty PDF flagged needs_review: {pdf_final['status_reason']}")
 
-          print("[*] 2. Re-importing identical PDF to verify deduplication...")
-          res_dup = subprocess.run(
-              ["durag", "import", pdf_path, "--tags", "dup-check", "--json"],
-              capture_output=True, text=True, check=True,
-          )
-          dup = json.loads(res_dup.stdout)[0]
-          assert dup["status"] == "duplicate", dup
-          assert dup["document_id"] == doc_id, dup
-          print("[+] Duplicate detection and provenance linking verified.")
+          docx_chunks = httpx.get(f"{api_url}/api/v1/documents/{docx_id}/chunks", timeout=10.0).json()
+          assert docx_chunks["chunk_count"] >= 2, docx_chunks
+          assert any("October Incident Postmortem" in (c.get("section_heading") or "") for c in docx_chunks["chunks"]), docx_chunks
+          print(f"[+] DOCX parsed into {docx_chunks['chunk_count']} chunk(s) with heading metadata.")
 
-          print("[*] 3. Importing spoofed PDF to verify rejection...")
-          res_bad = subprocess.run(
-              ["durag", "import", bad_path, "--json"],
-              capture_output=True, text=True,
-          )
-          assert res_bad.returncode == 1, res_bad.returncode
-          rejected = json.loads(res_bad.stdout)[0]
-          assert rejected["status"] == "rejected", rejected
-          print(f"[+] Spoofed PDF rejected: {rejected['reason']}")
-
-          print("[*] 4. Waiting for Helm-deployed Event Consumer Worker to process MinIO -> NATS event...")
-          final_doc = None
-          for _ in range(20):
-              r = httpx.get(f"{api_url}/api/v1/documents/{doc_id}", timeout=10.0)
-              r.raise_for_status()
-              final_doc = r.json()
-              if final_doc["status"] == "processing":
-                  break
-              time.sleep(1)
-          assert final_doc and final_doc["status"] == "processing", final_doc
-          print(f"[+] Event consumer processed MinIO event; document status={final_doc['status']}")
+          xlsx_chunks = httpx.get(f"{api_url}/api/v1/documents/{xlsx_id}/chunks", timeout=10.0).json()
+          assert xlsx_chunks["chunk_count"] >= 1, xlsx_chunks
+          assert xlsx_chunks["chunks"][0]["sheet_name"] == "LatencySLA", xlsx_chunks
+          assert "ingestion-api" in xlsx_chunks["chunks"][0]["content"], xlsx_chunks
+          print(f"[+] XLSX parsed into {xlsx_chunks['chunk_count']} chunk(s) for sheet LatencySLA.")
 
           dsn = (
               f"host={os.environ['POSTGRES_HOST']} port={os.environ['POSTGRES_PORT']} "
@@ -98,17 +145,14 @@ spec:
               f"password={os.environ['POSTGRES_PASSWORD']}"
           )
           with psycopg.connect(dsn) as conn, conn.cursor() as cur:
-              cur.execute("SELECT COUNT(*) FROM document_provenance WHERE document_id = %s", (doc_id,))
-              prov_count = cur.fetchone()[0]
-              assert prov_count == 2, f"Expected 2 provenance rows, got {prov_count}"
-              cur.execute("SELECT COUNT(*) FROM ingestion_events WHERE object_key = %s AND status = 'processed'", (object_key,))
-              ev_count = cur.fetchone()[0]
-              assert ev_count >= 1, f"Expected processed ingestion_event row, got {ev_count}"
-              # Clean up synthetic E2E test rows
-              cur.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
-              cur.execute("DELETE FROM ingestion_events WHERE object_key = %s", (object_key,))
+              cur.execute("SELECT COUNT(*) FROM document_provenance WHERE document_id = %s", (docx_id,))
+              assert cur.fetchone()[0] == 2
+              for did in created_doc_ids:
+                  cur.execute("DELETE FROM documents WHERE id = %s", (did,))
+              for key in created_keys:
+                  cur.execute("DELETE FROM ingestion_events WHERE object_key = %s", (key,))
               conn.commit()
-          print("[+] Phase 2 E2E integration test (import -> MinIO -> NATS -> consumer -> PostgreSQL) PASSED!")
+          print("[+] Phase 2 + Phase 3 E2E test (import -> MinIO -> NATS -> parse -> quality gate -> chunk -> PG) PASSED!")
       resources:
         requests:
           cpu: "50m"

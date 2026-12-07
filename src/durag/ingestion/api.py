@@ -116,4 +116,17 @@ def create_app(
             raise HTTPException(status_code=404, detail="Document not found.")
         return asdict(doc)
 
+    @app.get("/api/v1/documents/{document_id}/chunks")
+    def get_document_chunks(document_id: str) -> dict:
+        doc = repo.find_document_by_id(document_id)
+        if doc is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        chunks = repo.list_document_chunks(document_id)
+        return {
+            "document_id": document_id,
+            "status": doc.status,
+            "chunk_count": len(chunks),
+            "chunks": [asdict(c) for c in chunks],
+        }
+
     return app

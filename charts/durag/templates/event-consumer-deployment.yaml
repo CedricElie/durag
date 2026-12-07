@@ -62,6 +62,15 @@ spec:
                   name: {{ include "durag.minioSecretName" . }}
                   key: rootPassword
             {{- end }}
+            {{- if .Values.parser.modelCache.enabled }}
+            - name: HF_HOME
+              value: {{ .Values.parser.modelCache.mountPath | default "/home/durag/.cache/huggingface" | quote }}
+            {{- end }}
+          {{- if .Values.parser.modelCache.enabled }}
+          volumeMounts:
+            - name: parser-model-cache
+              mountPath: {{ .Values.parser.modelCache.mountPath | default "/home/durag/.cache/huggingface" | quote }}
+          {{- end }}
           livenessProbe:
             exec:
               command:
@@ -87,6 +96,12 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+      {{- if .Values.parser.modelCache.enabled }}
+      volumes:
+        - name: parser-model-cache
+          persistentVolumeClaim:
+            claimName: {{ include "durag.fullname" . }}-parser-cache
+      {{- end }}
       {{- with (.Values.consumer.nodeSelector | default .Values.nodeSelector) }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

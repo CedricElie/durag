@@ -149,7 +149,7 @@ def build_cli() -> Any:
     def info() -> None:
         """Display environment and version information."""
         click.echo(f"durag version: {__version__}")
-        click.echo("Status: Phase 2 core ingestion service & CLI import ready")
+        click.echo("Status: Phase 3 document parsing & chunking ready")
 
     @cli.command(name="import")
     @click.argument("files", nargs=-1, required=True, type=click.Path(path_type=Path))

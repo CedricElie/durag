@@ -16,3 +16,8 @@ data:
   NATS_URL: {{ .Values.config.nats.url | default (printf "nats://%s-nats:%s" (include "durag.fullname" .) (.Values.config.nats.port | default "4222" | toString)) | quote }}
   NATS_STREAM: {{ .Values.config.nats.stream | default "DURAG_DOCUMENTS" | quote }}
   NATS_SUBJECT: {{ .Values.config.nats.subject | default "durag.documents.events" | quote }}
+  DURAG_PDF_PARSER: {{ .Values.parser.pdfBackend | default "native" | quote }}
+  DURAG_CHUNK_MAX_CHARS: {{ .Values.parser.chunkMaxChars | default 1200 | quote }}
+  DURAG_CHUNK_OVERLAP_CHARS: {{ .Values.parser.chunkOverlapChars | default 150 | quote }}
+  DURAG_MIN_EXTRACTED_CHARS: {{ .Values.parser.minExtractedChars | default 20 | quote }}
+  DURAG_MIN_EXTRACTION_CONFIDENCE: {{ .Values.parser.minExtractionConfidence | default "0.5" | quote }}

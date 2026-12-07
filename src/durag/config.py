@@ -41,6 +41,13 @@ class DuragSettings:
     api_url: str
     log_level: str
 
+    # Document parsing & chunking (Phase 3)
+    pdf_parser_backend: str = "native"
+    chunk_max_chars: int = 1200
+    chunk_overlap_chars: int = 150
+    min_extracted_chars: int = 20
+    min_extraction_confidence: float = 0.5
+
     @property
     def postgres_dsn(self) -> str:
         """Build a libpq-compatible connection string."""
@@ -87,4 +94,11 @@ class DuragSettings:
             ),
             api_url=os.environ.get("DURAG_API_URL", "http://localhost:8000"),
             log_level=os.environ.get("LOG_LEVEL", "INFO"),
+            pdf_parser_backend=os.environ.get("DURAG_PDF_PARSER", "native"),
+            chunk_max_chars=int(os.environ.get("DURAG_CHUNK_MAX_CHARS", "1200")),
+            chunk_overlap_chars=int(os.environ.get("DURAG_CHUNK_OVERLAP_CHARS", "150")),
+            min_extracted_chars=int(os.environ.get("DURAG_MIN_EXTRACTED_CHARS", "20")),
+            min_extraction_confidence=float(
+                os.environ.get("DURAG_MIN_EXTRACTION_CONFIDENCE", "0.5")
+            ),
         )

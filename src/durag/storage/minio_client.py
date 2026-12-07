@@ -37,6 +37,13 @@ class ObjectStore(Protocol):
         version_id: str | None = None,
     ) -> StoredObjectInfo | None: ...
 
+    def get_object(
+        self,
+        bucket: str,
+        object_key: str,
+        version_id: str | None = None,
+    ) -> bytes: ...
+
 
 class MinIOObjectStore:
     """Concrete MinIO S3 object store backed by the official minio SDK."""
@@ -108,3 +115,20 @@ class MinIOObjectStore:
             size_bytes=stat.size,
             content_type=stat.content_type,
         )
+
+    def get_object(
+        self,
+        bucket: str,
+        object_key: str,
+        version_id: str | None = None,
+    ) -> bytes:
+        response = self._client.get_object(
+            bucket_name=bucket,
+            object_name=object_key,
+            version_id=version_id,
+        )
+        try:
+            return response.read()
+        finally:
+            response.close()
+            response.release_conn()

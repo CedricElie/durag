@@ -13,6 +13,17 @@ from typing import Any
 from urllib.parse import unquote_plus
 
 from durag.config import DuragSettings
+from durag.parsing.base import ParserRegistry, build_default_registry
+from durag.parsing.chunker import (
+    DEFAULT_MAX_CHUNK_CHARS,
+    DEFAULT_OVERLAP_CHARS,
+    chunk_parsed_document,
+)
+from durag.parsing.quality import (
+    DEFAULT_MIN_CONFIDENCE,
+    DEFAULT_MIN_TEXT_LENGTH,
+    evaluate_extraction_quality,
+)
 from durag.storage.minio_client import MinIOObjectStore, ObjectStore
 from durag.storage.postgres_repo import MetadataRepository, PostgresMetadataRepository
 
@@ -123,15 +134,26 @@ def parse_minio_event_payload(raw_payload: bytes | str) -> list[ParsedMinIOEvent
 
 
 class MinIOEventProcessor:
-    """Idempotent processor for MinIO ObjectCreated / ObjectRemoved events (WBS 2.7)."""
+    """Idempotent processor for MinIO ObjectCreated / ObjectRemoved events (WBS 2.7, 3.8)."""
 
     def __init__(
         self,
         repo: MetadataRepository,
         object_store: ObjectStore,
+        *,
+        parser_registry: ParserRegistry | None = None,
+        max_chunk_chars: int = DEFAULT_MAX_CHUNK_CHARS,
+        overlap_chars: int = DEFAULT_OVERLAP_CHARS,
+        min_text_length: int = DEFAULT_MIN_TEXT_LENGTH,
+        min_confidence: float = DEFAULT_MIN_CONFIDENCE,
     ) -> None:
         self._repo = repo
         self._object_store = object_store
+        self._parser_registry = parser_registry or build_default_registry()
+        self._max_chunk_chars = max_chunk_chars
+        self._overlap_chars = overlap_chars
+        self._min_text_length = min_text_length
+        self._min_confidence = min_confidence
 
     def process_payload(self, raw_payload: bytes | str) -> list[EventProcessingResult]:
         events = parse_minio_event_payload(raw_payload)
@@ -212,12 +234,75 @@ class MinIOEventProcessor:
                 detail=detail,
             )
 
-        # Preserve already-indexed documents on replay; transition pending -> processing
-        next_status = existing_doc.status if existing_doc.status == "indexed" else "processing"
+        # Preserve already-indexed documents on replay; otherwise run parse -> quality gate -> chunk
+        if existing_doc.status == "indexed":
+            self._repo.update_ingestion_event_status(event.event_id, "processed")
+            return EventProcessingResult(
+                event_id=event.event_id,
+                event_name=event.event_name,
+                object_key=event.object_key,
+                outcome="processed",
+                detail=f"Document '{existing_doc.id}' already indexed; skipped re-parse.",
+            )
+
+        object_version = live_obj.version_id or event.object_version
         self._repo.update_document_status_by_key(
             event.object_key,
-            next_status,
-            object_version=live_obj.version_id or event.object_version,
+            "processing",
+            object_version=object_version,
+        )
+
+        raw_bytes = self._object_store.get_object(
+            bucket=event.bucket,
+            object_key=event.object_key,
+            version_id=object_version,
+        )
+        parsed = self._parser_registry.parse(
+            existing_doc.document_type,
+            raw_bytes,
+            filename=existing_doc.original_filename,
+        )
+        quality = evaluate_extraction_quality(
+            parsed,
+            min_text_length=self._min_text_length,
+            min_confidence=self._min_confidence,
+        )
+
+        if not quality.passed:
+            self._repo.update_document_status_by_key(
+                event.object_key,
+                "needs_review",
+                object_version=object_version,
+                status_reason=quality.summary,
+            )
+            self._repo.update_ingestion_event_status(event.event_id, "processed")
+            return EventProcessingResult(
+                event_id=event.event_id,
+                event_name=event.event_name,
+                object_key=event.object_key,
+                outcome="needs_review",
+                detail=quality.summary,
+            )
+
+        chunks = chunk_parsed_document(
+            document_id=existing_doc.id,
+            parsed=parsed,
+            base_metadata={
+                "original_filename": existing_doc.original_filename,
+                "document_type": existing_doc.document_type,
+                "bucket": existing_doc.bucket,
+                "object_key": existing_doc.object_key,
+                "tags": existing_doc.tags,
+            },
+            max_chunk_chars=self._max_chunk_chars,
+            overlap_chars=self._overlap_chars,
+        )
+        stored_count = self._repo.replace_document_chunks(existing_doc.id, chunks)
+        self._repo.update_document_status_by_key(
+            event.object_key,
+            "parsed",
+            object_version=object_version,
+            status_reason=None,
         )
         self._repo.update_ingestion_event_status(event.event_id, "processed")
         return EventProcessingResult(
@@ -225,7 +310,10 @@ class MinIOEventProcessor:
             event_name=event.event_name,
             object_key=event.object_key,
             outcome="processed",
-            detail=f"Document '{existing_doc.id}' transitioned to '{next_status}'.",
+            detail=(
+                f"Document '{existing_doc.id}' parsed with {parsed.parser_name} "
+                f"into {stored_count} chunk(s)."
+            ),
         )
 
     def _handle_object_removed(self, event: ParsedMinIOEvent) -> EventProcessingResult:
@@ -272,7 +360,15 @@ async def run_worker_forever(settings: DuragSettings | None = None) -> None:
         secret_key=cfg.minio_secret_key,
         secure=cfg.minio_secure,
     )
-    processor = MinIOEventProcessor(repo=repo, object_store=store)
+    processor = MinIOEventProcessor(
+        repo=repo,
+        object_store=store,
+        parser_registry=build_default_registry(pdf_backend=cfg.pdf_parser_backend),
+        max_chunk_chars=cfg.chunk_max_chars,
+        overlap_chars=cfg.chunk_overlap_chars,
+        min_text_length=cfg.min_extracted_chars,
+        min_confidence=cfg.min_extraction_confidence,
+    )
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()

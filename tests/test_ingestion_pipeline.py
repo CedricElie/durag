@@ -13,10 +13,19 @@ from typing import Any
 from durag.cli import format_result_line, format_summary, parse_tags, run_import_files
 from durag.ingestion.service import IngestionService
 from durag.storage.minio_client import StoredObjectInfo
-from durag.storage.postgres_repo import DocumentRecord
+from durag.storage.postgres_repo import ChunkRecord, DocumentRecord
 from durag.worker.consumer import MinIOEventProcessor, parse_minio_event_payload
 
-SAMPLE_PDF = b"%PDF-1.7\n%durag-unit-test\n%%EOF\n"
+SAMPLE_PDF = (
+    b"%PDF-1.4\n"
+    b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+    b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+    b"3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n"
+    b"4 0 obj << /Length 90 >> stream\n"
+    b"BT (INCIDENT REPORT) Tj (Kubernetes pod OOMKilled root cause analysis and remediation steps.) Tj ET\n"
+    b"endstream endobj\n"
+    b"%%EOF\n"
+)
 
 
 class InMemoryObjectStore:
@@ -53,16 +62,44 @@ class InMemoryObjectStore:
             return None
         return info
 
+    def get_object(
+        self, bucket: str, object_key: str, version_id: str | None = None
+    ) -> bytes:
+        entry = self.objects[(bucket, object_key)]
+        return entry[0]
+
 
 class InMemoryMetadataRepository:
     def __init__(self, call_log: list[str] | None = None) -> None:
         self.docs_by_id: dict[str, DocumentRecord] = {}
         self.provenance: list[dict[str, Any]] = []
         self.events: dict[str, dict[str, Any]] = {}
+        self.chunks_by_doc: dict[str, list[ChunkRecord]] = {}
         self.call_log = call_log if call_log is not None else []
 
     def ping(self) -> bool:
         return True
+
+    def replace_document_chunks(self, document_id: str, chunks: list[Any]) -> int:
+        stored = [
+            ChunkRecord(
+                id=str(uuid.uuid4()),
+                document_id=document_id,
+                chunk_index=c.chunk_index,
+                content=c.content,
+                page_number=c.page_number,
+                sheet_name=c.sheet_name,
+                section_heading=c.section_heading,
+                metadata=dict(c.metadata or {}),
+                parser_version=c.parser_version,
+            )
+            for c in chunks
+        ]
+        self.chunks_by_doc[document_id] = stored
+        return len(stored)
+
+    def list_document_chunks(self, document_id: str) -> list[ChunkRecord]:
+        return list(self.chunks_by_doc.get(document_id, []))
 
     def find_document_by_sha256(self, content_sha256: str) -> DocumentRecord | None:
         for doc in self.docs_by_id.values():
@@ -152,6 +189,27 @@ class InMemoryMetadataRepository:
         }
         return True
 
+    def replace_document_chunks(self, document_id: str, chunks: list[Any]) -> int:
+        stored = [
+            ChunkRecord(
+                id=str(uuid.uuid4()),
+                document_id=document_id,
+                chunk_index=c.chunk_index,
+                content=c.content,
+                page_number=c.page_number,
+                sheet_name=c.sheet_name,
+                section_heading=c.section_heading,
+                metadata=dict(c.metadata or {}),
+                parser_version=c.parser_version,
+            )
+            for c in chunks
+        ]
+        self.chunks_by_doc[document_id] = stored
+        return len(stored)
+
+    def list_document_chunks(self, document_id: str) -> list[ChunkRecord]:
+        return list(self.chunks_by_doc.get(document_id, []))
+
     def update_ingestion_event_status(
         self, event_id: str, status: str, *, last_error: str | None = None
     ) -> None:
@@ -179,6 +237,27 @@ class InMemoryMetadataRepository:
             }
         )
         return True
+
+    def replace_document_chunks(self, document_id: str, chunks: list[Any]) -> int:
+        stored = [
+            ChunkRecord(
+                id=str(uuid.uuid4()),
+                document_id=document_id,
+                chunk_index=c.chunk_index,
+                content=c.content,
+                page_number=c.page_number,
+                sheet_name=c.sheet_name,
+                section_heading=c.section_heading,
+                metadata=dict(c.metadata or {}),
+                parser_version=c.parser_version,
+            )
+            for c in chunks
+        ]
+        self.chunks_by_doc[document_id] = stored
+        return len(stored)
+
+    def list_document_chunks(self, document_id: str) -> list[ChunkRecord]:
+        return list(self.chunks_by_doc.get(document_id, []))
 
 
 class TestIngestionServiceAndConsumer(unittest.TestCase):
@@ -266,7 +345,8 @@ class TestIngestionServiceAndConsumer(unittest.TestCase):
         processor = MinIOEventProcessor(repo, store)
         first = processor.process_payload(minio_event)
         self.assertEqual(first[0].outcome, "processed")
-        self.assertEqual(repo.find_document_by_id(res.document_id).status, "processing")  # type: ignore[union-attr]
+        self.assertEqual(repo.find_document_by_id(res.document_id).status, "parsed")  # type: ignore[union-attr]
+        self.assertGreaterEqual(len(repo.list_document_chunks(res.document_id)), 1)
 
         # Exact replay must be deduplicated cleanly
         replay = processor.process_payload(minio_event)

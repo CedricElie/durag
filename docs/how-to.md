@@ -217,28 +217,28 @@ durag --version
 
 *Expected output:*
 ```text
-durag 0.3.0
+durag 0.4.0
 ```
 
 ### 4.2 Build the Multi-Stage Docker Image
 Build the container image using the project's production `Dockerfile`:
 
 ```bash
-docker build -t localhost:5001/durag:0.3.0 .
+docker build -t localhost:5001/durag:0.4.0 .
 ```
 
 ### 4.3 Push Image to Local Registry
 Push the built image to the local `kind-registry`:
 
 ```bash
-docker push localhost:5001/durag:0.3.0
+docker push localhost:5001/durag:0.4.0
 ```
 
 *Expected output:*
 ```text
 The push refers to repository [localhost:5001/durag]
 ...
-0.3.0: digest: sha256:... size: 856
+0.4.0: digest: sha256:... size: 856
 ```
 
 ---
@@ -295,7 +295,7 @@ Or deploy directly from the published GHCR OCI chart:
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 0.3.0 \
+  --version 0.4.0 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \
@@ -451,10 +451,11 @@ kubectl port-forward -n durag svc/durag-ingestion 8000:8000
 durag import report.pdf --tags ops,incident
 ```
 
-Inspect the Event Consumer Worker logs to confirm the MinIO event was picked up and processed:
+Inspect the Event Consumer Worker logs to confirm the MinIO event was picked up, parsed, quality-gated, and chunked, or inspect stored chunks via the API:
 
 ```bash
 kubectl logs -n durag -l app.kubernetes.io/component=event-consumer --tail=20
+curl -s http://localhost:8000/api/v1/documents/<document_id>/chunks | python3 -m json.tool
 ```
 
 ---

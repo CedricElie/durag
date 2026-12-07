@@ -26,6 +26,21 @@ class DocumentRecord:
     tags: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class ChunkRecord:
+    """Stored chunk row from the `document_chunks` table (Phase 3)."""
+
+    id: str
+    document_id: str
+    chunk_index: int
+    content: str
+    page_number: int | None = None
+    sheet_name: str | None = None
+    section_heading: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    parser_version: str | None = None
+
+
 class MetadataRepository(Protocol):
     """Persistence contract for document metadata, provenance, and event deduplication."""
 
@@ -99,6 +114,14 @@ class MetadataRepository(Protocol):
         status_reason: str | None = None,
         mark_deleted: bool = False,
     ) -> bool: ...
+
+    def replace_document_chunks(
+        self,
+        document_id: str,
+        chunks: list[Any],
+    ) -> int: ...
+
+    def list_document_chunks(self, document_id: str) -> list[ChunkRecord]: ...
 
 
 class PostgresMetadataRepository:
@@ -367,3 +390,66 @@ class PostgresMetadataRepository:
             updated = cur.fetchone() is not None
             conn.commit()
             return updated
+
+    def replace_document_chunks(
+        self,
+        document_id: str,
+        chunks: list[Any],
+    ) -> int:
+        """Atomically replace all parsed chunks for a document (idempotent on re-parse)."""
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM document_chunks WHERE document_id = %s", (document_id,))
+            for chunk in chunks:
+                cur.execute(
+                    """
+                    INSERT INTO document_chunks (
+                        document_id, chunk_index, content, page_number,
+                        sheet_name, section_heading, metadata, parser_version
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                    """,
+                    (
+                        document_id,
+                        chunk.chunk_index,
+                        chunk.content,
+                        chunk.page_number,
+                        chunk.sheet_name,
+                        chunk.section_heading,
+                        json.dumps(chunk.metadata or {}),
+                        chunk.parser_version,
+                    ),
+                )
+            conn.commit()
+            return len(chunks)
+
+    def list_document_chunks(self, document_id: str) -> list[ChunkRecord]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, document_id, chunk_index, content, page_number,
+                       sheet_name, section_heading, metadata, parser_version
+                FROM document_chunks
+                WHERE document_id = %s
+                ORDER BY chunk_index ASC
+                """,
+                (document_id,),
+            )
+            results: list[ChunkRecord] = []
+            for row in cur.fetchall():
+                meta = row[7]
+                if isinstance(meta, str):
+                    meta = json.loads(meta)
+                results.append(
+                    ChunkRecord(
+                        id=str(row[0]),
+                        document_id=str(row[1]),
+                        chunk_index=int(row[2]),
+                        content=row[3],
+                        page_number=row[4],
+                        sheet_name=row[5],
+                        section_heading=row[6],
+                        metadata=dict(meta or {}),
+                        parser_version=row[8],
+                    )
+                )
+            return results

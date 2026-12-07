@@ -1,0 +1,19 @@
+{{- if and .Values.consumer.enabled .Values.parser.modelCache.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "durag.fullname" . }}-parser-cache
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: event-consumer
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if .Values.parser.modelCache.storageClassName }}
+  storageClassName: {{ .Values.parser.modelCache.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.parser.modelCache.size | default "5Gi" | quote }}
+{{- end }}
