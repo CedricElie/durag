@@ -20,7 +20,7 @@ param(
     [int]$HttpPort = $(if ($env:HTTP_PORT) { [int]$env:HTTP_PORT } else { 8088 }),
     [ValidateRange(1, 65535)]
     [int]$HttpsPort = $(if ($env:HTTPS_PORT) { [int]$env:HTTPS_PORT } else { 8443 }),
-    [string]$ImageTag = $(if ($env:DURAG_IMAGE_TAG) { $env:DURAG_IMAGE_TAG } else { '0.2.0' }),
+    [string]$ImageTag = $(if ($env:DURAG_IMAGE_TAG) { $env:DURAG_IMAGE_TAG } else { '0.3.0' }),
     [string]$Timeout = '5m',
     [switch]$WithIngress,
     [switch]$SkipBootstrap,

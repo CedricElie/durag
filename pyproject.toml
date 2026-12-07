@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "durag"
-version = "0.2.0"
+version = "0.3.0"
 description = "Private, long-lived operational knowledge base with verifiable provenance and hybrid RAG retrieval"
 readme = "README.md"
 license = { text = "AGPL-3.0-or-later" }
@@ -17,6 +17,12 @@ dependencies = [
     "pydantic>=2.0.0",
     "click>=8.0.0",
     "httpx>=0.25.0",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "python-multipart>=0.0.9",
+    "minio>=7.2.0",
+    "psycopg[binary]>=3.2.0",
+    "nats-py>=2.9.0",
 ]
 
 [project.optional-dependencies]

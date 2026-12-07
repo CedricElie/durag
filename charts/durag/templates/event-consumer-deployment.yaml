@@ -1,0 +1,102 @@
+{{- if .Values.consumer.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "durag.fullname" . }}-event-consumer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: event-consumer
+spec:
+  replicas: {{ .Values.consumer.replicaCount | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "durag.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: event-consumer
+  template:
+    metadata:
+      labels:
+        {{- include "durag.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: event-consumer
+    spec:
+      serviceAccountName: {{ include "durag.serviceAccountName" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: event-consumer
+          image: "{{ .Values.consumer.image.repository }}:{{ .Values.consumer.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.consumer.image.pullPolicy | default "IfNotPresent" }}
+          args:
+            - "run-consumer"
+          envFrom:
+            - configMapRef:
+                name: {{ include "durag.fullname" . }}-config
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "durag.postgresSecretName" . }}
+                  key: password
+            {{- if and .Values.secrets.enabled .Values.secrets.minio.appAccessKey }}
+            - name: MINIO_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "durag.fullname" . }}-secrets
+                  key: MINIO_APP_ACCESS_KEY
+            - name: MINIO_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "durag.fullname" . }}-secrets
+                  key: MINIO_APP_SECRET_KEY
+            {{- else }}
+            - name: MINIO_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "durag.minioSecretName" . }}
+                  key: rootUser
+            - name: MINIO_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "durag.minioSecretName" . }}
+                  key: rootPassword
+            {{- end }}
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - test -n "$(find /tmp/consumer-healthy -mmin -2 2>/dev/null)"
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - test -f /tmp/consumer-healthy
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          {{- with .Values.consumer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with (.Values.consumer.nodeSelector | default .Values.nodeSelector) }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

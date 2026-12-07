@@ -43,27 +43,41 @@ secrets:
     geminiApiKey: ""
   extraSecrets: {}
 
-# Component toggles and settings (to be wired in subsequent phases)
+# Component toggles and settings
 ingestion:
   enabled: false
   replicaCount: 1
   image:
-    repository: "durag/ingestion"
+    repository: "durag/durag"
     pullPolicy: "IfNotPresent"
     tag: ""
   service:
     type: "ClusterIP"
     port: 8000
-  resources: {}
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+  nodeSelector: {}
 
 consumer:
   enabled: false
   replicaCount: 1
   image:
-    repository: "durag/consumer"
+    repository: "durag/durag"
     pullPolicy: "IfNotPresent"
     tag: ""
-  resources: {}
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+  nodeSelector: {}
 
 pollingWorker:
   enabled: false

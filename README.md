@@ -2,7 +2,7 @@
 
 **durag** is a private, long-lived, knowledge base for operational documents. It collects supported PDF, Word, and Excel documents from email attachments and manual uploads, preserves their provenance, and makes them searchable for cited answers and summaries.
 
-> **Status:** In active development — **Phase 0** (local Kind cluster, Helm chart scaffolding, Python packaging, CI/validation, SOPS secrets) and **Phase 1** (MinIO with bucket/notifications/IAM, PostgreSQL with `pgvector` & schema migrations, NATS JetStream durable event queue, and daily backup CronJobs) are complete. Next up: **Phase 2** (core ingestion service and CLI import). Do not commit plaintext credentials or private documents to this repository.
+> **Status:** In active development — **Phase 0** (Kind bootstrap, Helm scaffolding, CI/validation, SOPS), **Phase 1** (MinIO, PostgreSQL/`pgvector`, NATS JetStream, schema migrations, backups), and **Phase 2** (core ingestion service, `durag import` CLI, idempotent NATS event consumer worker, Helm packaging & live E2E tests) are complete. Next up: **Phase 3** (document parsing and chunking). Do not commit plaintext credentials or private documents to this repository.
 
 ## What it should do
 

@@ -1,0 +1,20 @@
+{{- if .Values.ingestion.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "durag.fullname" . }}-ingestion
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ingestion
+spec:
+  type: {{ .Values.ingestion.service.type | default "ClusterIP" }}
+  ports:
+    - name: http
+      port: {{ .Values.ingestion.service.port | default 8000 }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "durag.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: ingestion
+{{- end }}

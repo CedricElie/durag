@@ -1,0 +1,119 @@
+{{- if and .Values.ingestion.enabled .Values.consumer.enabled }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "durag.fullname" . }}-test-ingestion-e2e
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test-ingestion-e2e
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ include "durag.serviceAccountName" . }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+  containers:
+    - name: test-ingestion-e2e
+      image: "{{ .Values.ingestion.image.repository }}:{{ .Values.ingestion.image.tag | default .Chart.AppVersion }}"
+      imagePullPolicy: {{ .Values.ingestion.image.pullPolicy | default "IfNotPresent" }}
+      envFrom:
+        - configMapRef:
+            name: {{ include "durag.fullname" . }}-config
+      env:
+        - name: DURAG_API_URL
+          value: "http://{{ include "durag.fullname" . }}-ingestion:{{ .Values.ingestion.service.port | default 8000 }}"
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.postgresSecretName" . }}
+              key: password
+      command:
+        - /opt/venv/bin/python
+        - -c
+        - |
+          import json, os, subprocess, sys, time, uuid
+          import httpx, psycopg
+
+          api_url = os.environ["DURAG_API_URL"]
+          token = uuid.uuid4().hex
+          pdf_path = f"/tmp/e2e-{token}.pdf"
+          bad_path = f"/tmp/e2e-{token}-bad.pdf"
+          with open(pdf_path, "wb") as f:
+              f.write(f"%PDF-1.7\n%durag-e2e-{token}\n%%EOF\n".encode("utf-8"))
+          with open(bad_path, "wb") as f:
+              f.write(b"not a real pdf")
+
+          print("[*] 1. Running `durag import` for valid PDF...")
+          res = subprocess.run(
+              ["durag", "import", pdf_path, "--tags", "e2e,phase2", "--json"],
+              capture_output=True, text=True, check=True,
+          )
+          accepted = json.loads(res.stdout)[0]
+          assert accepted["status"] == "accepted", accepted
+          doc_id = accepted["document_id"]
+          object_key = accepted["object_key"]
+          assert object_key.startswith("originals/pdf/"), object_key
+          print(f"[+] Accepted document id={doc_id} key={object_key}")
+
+          print("[*] 2. Re-importing identical PDF to verify deduplication...")
+          res_dup = subprocess.run(
+              ["durag", "import", pdf_path, "--tags", "dup-check", "--json"],
+              capture_output=True, text=True, check=True,
+          )
+          dup = json.loads(res_dup.stdout)[0]
+          assert dup["status"] == "duplicate", dup
+          assert dup["document_id"] == doc_id, dup
+          print("[+] Duplicate detection and provenance linking verified.")
+
+          print("[*] 3. Importing spoofed PDF to verify rejection...")
+          res_bad = subprocess.run(
+              ["durag", "import", bad_path, "--json"],
+              capture_output=True, text=True,
+          )
+          assert res_bad.returncode == 1, res_bad.returncode
+          rejected = json.loads(res_bad.stdout)[0]
+          assert rejected["status"] == "rejected", rejected
+          print(f"[+] Spoofed PDF rejected: {rejected['reason']}")
+
+          print("[*] 4. Waiting for Helm-deployed Event Consumer Worker to process MinIO -> NATS event...")
+          final_doc = None
+          for _ in range(20):
+              r = httpx.get(f"{api_url}/api/v1/documents/{doc_id}", timeout=10.0)
+              r.raise_for_status()
+              final_doc = r.json()
+              if final_doc["status"] == "processing":
+                  break
+              time.sleep(1)
+          assert final_doc and final_doc["status"] == "processing", final_doc
+          print(f"[+] Event consumer processed MinIO event; document status={final_doc['status']}")
+
+          dsn = (
+              f"host={os.environ['POSTGRES_HOST']} port={os.environ['POSTGRES_PORT']} "
+              f"dbname={os.environ['POSTGRES_DB']} user={os.environ['POSTGRES_USER']} "
+              f"password={os.environ['POSTGRES_PASSWORD']}"
+          )
+          with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+              cur.execute("SELECT COUNT(*) FROM document_provenance WHERE document_id = %s", (doc_id,))
+              prov_count = cur.fetchone()[0]
+              assert prov_count == 2, f"Expected 2 provenance rows, got {prov_count}"
+              cur.execute("SELECT COUNT(*) FROM ingestion_events WHERE object_key = %s AND status = 'processed'", (object_key,))
+              ev_count = cur.fetchone()[0]
+              assert ev_count >= 1, f"Expected processed ingestion_event row, got {ev_count}"
+              # Clean up synthetic E2E test rows
+              cur.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+              cur.execute("DELETE FROM ingestion_events WHERE object_key = %s", (object_key,))
+              conn.commit()
+          print("[+] Phase 2 E2E integration test (import -> MinIO -> NATS -> consumer -> PostgreSQL) PASSED!")
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "128Mi"
+        limits:
+          cpu: "250m"
+          memory: "256Mi"
+{{- end }}

@@ -107,6 +107,44 @@ nats:
         nodeSelector:
           durag.io/node-type: "storage"
 
+# Phase 2.10 & 2.11 — Core Ingestion Service and Event Consumer Worker on compute node
+ingestion:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: "localhost:5001/durag"
+    pullPolicy: "Always"
+    tag: ""
+  service:
+    type: "ClusterIP"
+    port: 8000
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  nodeSelector:
+    durag.io/node-type: "compute"
+
+consumer:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: "localhost:5001/durag"
+    pullPolicy: "Always"
+    tag: ""
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  nodeSelector:
+    durag.io/node-type: "compute"
+
 # Phase 1.9 — Local backup PVC & CronJobs on dedicated Kind storage worker
 backups:
   enabled: true
