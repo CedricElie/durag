@@ -61,6 +61,13 @@ jobs:
         with:
           version: v3.14.0
 
+      - name: Build Helm subchart dependencies
+        run: |
+          helm repo add minio https://charts.min.io/
+          helm repo add bitnami https://charts.bitnami.com/bitnami
+          helm repo add nats https://nats-io.github.io/k8s/helm/charts/
+          helm dependency build charts/durag
+
       - name: Lint durag chart (base values)
         run: |
           helm lint charts/durag
@@ -69,6 +76,11 @@ jobs:
         run: |
           helm lint charts/durag -f charts/durag/values-local.yaml
 
+      - name: Lint durag chart (prod values)
+        run: |
+          helm lint charts/durag -f charts/durag/values-prod.yaml
+
       - name: Dry-run template generation
         run: |
-          helm template durag charts/durag -f charts/durag/values-local.yaml --debug
+          helm template durag charts/durag -f charts/durag/values-local.yaml --debug > /dev/null
+          helm template durag charts/durag -f charts/durag/values-prod.yaml --debug > /dev/null

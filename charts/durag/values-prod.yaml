@@ -1,0 +1,74 @@
+# Production overrides for durag Helm chart.
+# Configures multi-node (distributed) MinIO and production-sized PVCs.
+# Pass credentials via SOPS / helm-secrets or existing Kubernetes Secrets (Phase 0.8 / 1.8).
+
+config:
+  logLevel: "INFO"
+
+# Phase 1.1 — Multi-node distributed MinIO with PVC storage
+minio:
+  enabled: true
+  mode: "distributed"
+  replicas: 4
+  drivesPerNode: 1
+  existingSecret: "durag-secrets"
+  persistence:
+    enabled: true
+    size: "100Gi"
+    storageClass: ""
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2"
+      memory: "2Gi"
+
+# Phase 1.4 — Production PostgreSQL with pgvector and PV storage
+postgresql:
+  enabled: true
+  architecture: "standalone"
+  auth:
+    existingSecret: "durag-secrets"
+  primary:
+    persistence:
+      enabled: true
+      size: "50Gi"
+      storageClass: ""
+    resourcesPreset: "none"
+    resources:
+      requests:
+        cpu: "500m"
+        memory: "1Gi"
+      limits:
+        cpu: "2"
+        memory: "4Gi"
+
+# Phase 1.7 — Production NATS JetStream with larger PVC
+nats:
+  enabled: true
+  config:
+    jetstream:
+      enabled: true
+      fileStore:
+        enabled: true
+        pvc:
+          enabled: true
+          size: "20Gi"
+  container:
+    merge:
+      resources:
+        requests:
+          cpu: "250m"
+          memory: "256Mi"
+        limits:
+          cpu: "1"
+          memory: "1Gi"
+
+# Phase 1.9 — Production backups
+backups:
+  enabled: true
+  retentionDays: 30
+  pvc:
+    create: true
+    size: "100Gi"

@@ -17,18 +17,27 @@ config:
   logLevel: "INFO"
   minio:
     bucket: "durag-raw-documents"
+    port: "9000"
   postgres:
     database: "durag"
+    username: "durag"
     port: "5432"
+  nats:
+    port: "4222"
+    stream: "DURAG_DOCUMENTS"
+    subject: "durag.documents.events"
 
-# Secrets management via SOPS / helm-secrets (Phase 0.8)
+# Secrets management via SOPS / helm-secrets (Phase 0.8 & 1.8)
 secrets:
   enabled: false
   postgres:
+    adminPassword: ""
     password: ""
   minio:
     rootUser: ""
     rootPassword: ""
+    appAccessKey: ""
+    appSecretKey: ""
   llm:
     openaiApiKey: ""
     geminiApiKey: ""
@@ -134,4 +143,286 @@ limitRange:
   defaultRequest:
     cpu: "100m"
     memory: "128Mi"
+
+# -----------------------------------------------------------------------------
+# Phase 1.1 — MinIO object storage subchart (charts.min.io / minio)
+# Supports single-node ("standalone") and multi-node ("distributed") modes.
+# -----------------------------------------------------------------------------
+minio:
+  enabled: true
+  # Deployment mode: "standalone" (single-node) or "distributed" (multi-node, >= 4 replicas)
+  mode: "standalone"
+  replicas: 1
+  drivesPerNode: 1
+  # MinIO Inc. removed public community images; pgsty/silo & pgsty/mc are drop-in replacements
+  image:
+    repository: "pgsty/silo"
+    tag: "latest"
+    pullPolicy: "IfNotPresent"
+  mcImage:
+    repository: "pgsty/mc"
+    tag: "latest"
+    pullPolicy: "IfNotPresent"
+  # Root credentials (leave empty in base values; supply via values-local.yaml or existingSecret in Phase 1.8)
+  rootUser: ""
+  rootPassword: ""
+  existingSecret: ""
+  persistence:
+    enabled: true
+    size: "20Gi"
+    storageClass: ""
+    accessMode: "ReadWriteOnce"
+  service:
+    type: "ClusterIP"
+    port: "9000"
+  consoleService:
+    type: "ClusterIP"
+    port: "9001"
+  # Disable chart's default hardcoded console/console123 user job; IAM/buckets handled in Phase 1.2 & 1.8
+  users: []
+  buckets: []
+  policies: []
+  svcaccts: []
+  # Phase 1.3 — NATS JetStream notification target (ARN: arn:minio:sqs::DURAG:nats)
+  environment:
+    MINIO_NOTIFY_NATS_ENABLE_DURAG: "on"
+    MINIO_NOTIFY_NATS_ADDRESS_DURAG: "durag-nats:4222"
+    MINIO_NOTIFY_NATS_SUBJECT_DURAG: "durag.documents.events"
+    MINIO_NOTIFY_NATS_JETSTREAM_DURAG: "on"
+    MINIO_NOTIFY_NATS_QUEUE_DIR_DURAG: "/tmp/minio-events"
+    MINIO_NOTIFY_NATS_QUEUE_LIMIT_DURAG: "100000"
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1"
+      memory: "1Gi"
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# -----------------------------------------------------------------------------
+# Phase 1.4 — PostgreSQL with pgvector subchart (bitnami/postgresql)
+# Bitnami PostgreSQL 18.x bundles pgvector natively; enabled at init via initdb script.
+# -----------------------------------------------------------------------------
+postgresql:
+  enabled: true
+  architecture: "standalone"
+  auth:
+    enablePostgresUser: true
+    database: "durag"
+    username: "durag"
+    # Leave passwords unset in base values; supply via values-local.yaml or existingSecret in Phase 1.8
+    postgresPassword: ""
+    password: ""
+    existingSecret: ""
+  primary:
+    persistence:
+      enabled: true
+      size: "10Gi"
+      storageClass: ""
+    initdb:
+      scripts:
+        01-enable-pgvector.sh: |
+          (
+            set -e
+            if [ -n "${POSTGRES_POSTGRES_PASSWORD_FILE:-}" ] && [ -f "${POSTGRES_POSTGRES_PASSWORD_FILE}" ]; then
+              PGPASSWORD="$(cat "${POSTGRES_POSTGRES_PASSWORD_FILE}")"
+            else
+              PGPASSWORD="${POSTGRES_POSTGRES_PASSWORD:-${POSTGRESQL_POSTGRES_PASSWORD:-}}"
+            fi
+            export PGPASSWORD
+            psql -v ON_ERROR_STOP=1 -U postgres -d "${POSTGRES_DATABASE:-durag}" \
+              -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          )
+    resourcesPreset: "none"
+    resources:
+      requests:
+        cpu: "250m"
+        memory: "512Mi"
+      limits:
+        cpu: "1"
+        memory: "1Gi"
+    # Replace Bitnami's AVX-512-compiled vector.so with the official portable pgvector:pg18 binary
+    # so HNSW vector indexing works on CPUs without AVX-512 (laptops, Kind VMs, ARM64).
+    initContainers:
+      - name: install-portable-pgvector
+        image: "pgvector/pgvector:pg18"
+        imagePullPolicy: "IfNotPresent"
+        command:
+          - /bin/sh
+          - -ce
+          - cp /usr/lib/postgresql/18/lib/vector.so /opt/pgvector/vector.so
+        volumeMounts:
+          - name: portable-pgvector
+            mountPath: /opt/pgvector
+        resources:
+          requests:
+            cpu: "25m"
+            memory: "32Mi"
+          limits:
+            cpu: "100m"
+            memory: "64Mi"
+    extraVolumes:
+      - name: portable-pgvector
+        emptyDir: {}
+    extraVolumeMounts:
+      - name: portable-pgvector
+        mountPath: /opt/bitnami/postgresql/lib/vector.so
+        subPath: vector.so
+        readOnly: true
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+
+# -----------------------------------------------------------------------------
+# Phase 1.7 — Durable event queue subchart (nats/nats with JetStream PVC)
+# -----------------------------------------------------------------------------
+nats:
+  enabled: true
+  config:
+    cluster:
+      enabled: false
+    jetstream:
+      enabled: true
+      memoryStore:
+        enabled: false
+      fileStore:
+        enabled: true
+        dir: "/data"
+        pvc:
+          enabled: true
+          size: "10Gi"
+          storageClassName: ""
+  container:
+    env: {}
+    merge:
+      resources:
+        requests:
+          cpu: "100m"
+          memory: "128Mi"
+        limits:
+          cpu: "500m"
+          memory: "256Mi"
+  reloader:
+    enabled: true
+    merge:
+      resources:
+        requests:
+          cpu: "25m"
+          memory: "32Mi"
+        limits:
+          cpu: "100m"
+          memory: "64Mi"
+  natsBox:
+    enabled: false
+  podTemplate:
+    merge: {}
+
+# Phase 1.7 — NATS JetStream stream initialization Job
+natsInit:
+  enabled: true
+  image:
+    repository: "natsio/nats-box"
+    tag: "latest"
+    pullPolicy: "IfNotPresent"
+  stream:
+    name: "DURAG_DOCUMENTS"
+    subjects: "durag.documents.events"
+    maxMsgs: -1
+    maxBytes: "2GB"
+    maxAge: "168h"
+    replicas: 1
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "200m"
+      memory: "128Mi"
+
+# -----------------------------------------------------------------------------
+# Phase 1.2, 1.3 & 1.8 — MinIO bucket, notification & least-privilege IAM Job
+# -----------------------------------------------------------------------------
+minioProvisioning:
+  enabled: true
+  image:
+    repository: "pgsty/mc"
+    tag: "latest"
+    pullPolicy: "IfNotPresent"
+  bucket: "durag-raw-documents"
+  versioning: true
+  notifications:
+    enabled: true
+    targetArn: "arn:minio:sqs::DURAG:nats"
+    prefix: "originals/"
+    events: "put,delete"
+  policyName: "durag-raw-documents-rw"
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "200m"
+      memory: "128Mi"
+
+# -----------------------------------------------------------------------------
+# Phase 1.5 & 1.6 — Metadata registry schema migrations Job (Helm hook)
+# -----------------------------------------------------------------------------
+dbMigrations:
+  enabled: true
+  image:
+    repository: "bitnami/postgresql"
+    tag: "latest"
+    pullPolicy: "IfNotPresent"
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+    limits:
+      cpu: "250m"
+      memory: "256Mi"
+
+# -----------------------------------------------------------------------------
+# Phase 1.9 — Automated daily backup CronJobs (MinIO mirror + pg_dump to PVC)
+# -----------------------------------------------------------------------------
+backups:
+  enabled: true
+  retentionDays: 14
+  pvc:
+    create: true
+    existingClaim: ""
+    size: "20Gi"
+    storageClassName: ""
+    accessMode: "ReadWriteOnce"
+  postgres:
+    enabled: true
+    schedule: "0 2 * * *"
+    image:
+      repository: "bitnami/postgresql"
+      tag: "latest"
+      pullPolicy: "IfNotPresent"
+    resources:
+      requests:
+        cpu: "100m"
+        memory: "128Mi"
+      limits:
+        cpu: "500m"
+        memory: "512Mi"
+  minio:
+    enabled: true
+    schedule: "30 2 * * *"
+    image:
+      repository: "pgsty/mc"
+      tag: "latest"
+      pullPolicy: "IfNotPresent"
+    resources:
+      requests:
+        cpu: "100m"
+        memory: "128Mi"
+      limits:
+        cpu: "500m"
+        memory: "512Mi"
+  nodeSelector: {}
 

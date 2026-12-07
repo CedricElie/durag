@@ -1,0 +1,12 @@
+{{- if and .Values.postgresql.enabled .Values.dbMigrations.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "durag.fullname" . }}-db-migrations
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: db-migrations
+data:
+{{- (.Files.Glob "files/migrations/*.sql").AsConfig | nindent 2 }}
+{{- end }}

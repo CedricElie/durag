@@ -20,3 +20,100 @@ resourceQuota:
 limitRange:
   enabled: true
 
+# Phase 0.8 & 1.8 — Local development credentials via Helm-managed K8s Secret
+# NEVER use these credentials in production; encrypt production secrets with SOPS / helm-secrets.
+secrets:
+  enabled: true
+  postgres:
+    adminPassword: "durag-local-postgres-password"
+    password: "durag-local-durag-password"
+  minio:
+    rootUser: "durag-minio-admin"
+    rootPassword: "durag-local-minio-password"
+    appAccessKey: "durag-app"
+    appSecretKey: "durag-local-app-secret"
+
+# Phase 1.1 & 1.8 — Local single-node MinIO on dedicated Kind storage worker
+minio:
+  enabled: true
+  mode: "standalone"
+  replicas: 1
+  existingSecret: "durag-secrets"
+  persistence:
+    enabled: true
+    size: "10Gi"
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+  nodeSelector:
+    durag.io/node-type: "storage"
+
+# Phase 1.4 & 1.8 — Local PostgreSQL + pgvector on dedicated Kind storage worker
+postgresql:
+  enabled: true
+  architecture: "standalone"
+  auth:
+    enablePostgresUser: true
+    database: "durag"
+    username: "durag"
+    existingSecret: "durag-secrets"
+    # Provided alongside existingSecret so Bitnami's upgrade check succeeds when migrating to durag-secrets
+    postgresPassword: "durag-local-postgres-password"
+    password: "durag-local-durag-password"
+  primary:
+    persistence:
+      enabled: true
+      size: "5Gi"
+    resourcesPreset: "none"
+    resources:
+      requests:
+        cpu: "100m"
+        memory: "256Mi"
+      limits:
+        cpu: "500m"
+        memory: "512Mi"
+    nodeSelector:
+      durag.io/node-type: "storage"
+
+# Phase 1.7 — Local NATS JetStream on dedicated Kind storage worker
+nats:
+  enabled: true
+  config:
+    jetstream:
+      enabled: true
+      memoryStore:
+        enabled: false
+      fileStore:
+        enabled: true
+        pvc:
+          enabled: true
+          size: "2Gi"
+  container:
+    merge:
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "128Mi"
+        limits:
+          cpu: "250m"
+          memory: "256Mi"
+  podTemplate:
+    merge:
+      spec:
+        nodeSelector:
+          durag.io/node-type: "storage"
+
+# Phase 1.9 — Local backup PVC & CronJobs on dedicated Kind storage worker
+backups:
+  enabled: true
+  retentionDays: 7
+  pvc:
+    create: true
+    size: "10Gi"
+  nodeSelector:
+    durag.io/node-type: "storage"
+

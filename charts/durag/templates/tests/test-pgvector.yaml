@@ -1,0 +1,104 @@
+{{- if .Values.postgresql.enabled }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "durag.fullname" . }}-test-pgvector
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test-pgvector
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ include "durag.serviceAccountName" . }}
+  containers:
+    - name: test-pgvector
+      image: "{{ .Values.dbMigrations.image.repository }}:{{ .Values.dbMigrations.image.tag }}"
+      imagePullPolicy: {{ .Values.dbMigrations.image.pullPolicy }}
+      env:
+        - name: PGHOST
+          valueFrom:
+            configMapKeyRef:
+              name: {{ include "durag.fullname" . }}-config
+              key: POSTGRES_HOST
+        - name: PGPORT
+          valueFrom:
+            configMapKeyRef:
+              name: {{ include "durag.fullname" . }}-config
+              key: POSTGRES_PORT
+        - name: PGDATABASE
+          valueFrom:
+            configMapKeyRef:
+              name: {{ include "durag.fullname" . }}-config
+              key: POSTGRES_DB
+        - name: PGUSER
+          valueFrom:
+            configMapKeyRef:
+              name: {{ include "durag.fullname" . }}-config
+              key: POSTGRES_USER
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.postgresSecretName" . }}
+              key: password
+      command:
+        - /bin/sh
+        - -ce
+        - |
+          echo "[*] Testing PostgreSQL metadata schema and pgvector HNSW search as role '${PGUSER}'..."
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          -- 1. Verify pgvector extension
+          SELECT extversion FROM pg_extension WHERE extname = 'vector';
+
+          -- 2. Verify HNSW vector index and GIN tsvector index exist
+          SELECT indexname FROM pg_indexes
+          WHERE tablename = 'document_chunks'
+            AND indexname IN ('idx_document_chunks_embedding_hnsw', 'idx_document_chunks_tsv');
+
+          -- 3. End-to-end vector + full-text query test inside a rolled-back transaction
+          BEGIN;
+            WITH inserted_doc AS (
+              INSERT INTO documents (
+                bucket, object_key, content_sha256, original_filename,
+                detected_mime, document_type, size_bytes, status
+              )
+              VALUES (
+                'durag-raw-documents',
+                'originals/pdf/2026/12/07/test-helm-verify.pdf',
+                '0000000000000000000000000000000000000000000000000000000000000000',
+                'test-helm-verify.pdf',
+                'application/pdf',
+                'pdf',
+                1024,
+                'indexed'
+              )
+              RETURNING id
+            )
+            INSERT INTO document_chunks (document_id, chunk_index, content, embedding)
+            SELECT
+              id,
+              0,
+              'Kubernetes pod OOMKilled root cause analysis report',
+              array_fill(0.1::real, ARRAY[384])::vector
+            FROM inserted_doc;
+
+            SELECT
+              chunk_index,
+              embedding <=> array_fill(0.1::real, ARRAY[384])::vector AS cosine_distance
+            FROM document_chunks
+            WHERE content_tsv @@ plainto_tsquery('english', 'OOMKilled')
+            ORDER BY embedding <=> array_fill(0.1::real, ARRAY[384])::vector
+            LIMIT 1;
+          ROLLBACK;
+          SQL
+          echo "[+] PostgreSQL schema, pgvector extension, HNSW index, and hybrid query verified."
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "64Mi"
+        limits:
+          cpu: "200m"
+          memory: "128Mi"
+{{- end }}

@@ -1,0 +1,156 @@
+{{- if and .Values.minio.enabled .Values.minioProvisioning.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "durag.fullname" . }}-minio-provision
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: minio-provision
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "2"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 5
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- include "durag.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: minio-provision
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ include "durag.serviceAccountName" . }}
+      containers:
+        - name: minio-provision
+          image: "{{ .Values.minioProvisioning.image.repository }}:{{ .Values.minioProvisioning.image.tag }}"
+          imagePullPolicy: {{ .Values.minioProvisioning.image.pullPolicy }}
+          env:
+            - name: MINIO_ENDPOINT
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "durag.fullname" . }}-config
+                  key: MINIO_ENDPOINT
+            - name: MINIO_BUCKET
+              value: {{ .Values.minioProvisioning.bucket | default .Values.config.minio.bucket | quote }}
+            - name: MINIO_VERSIONING
+              value: {{ .Values.minioProvisioning.versioning | quote }}
+            - name: MINIO_NOTIFICATIONS_ENABLED
+              value: {{ .Values.minioProvisioning.notifications.enabled | quote }}
+            - name: MINIO_NOTIFICATION_ARN
+              value: {{ .Values.minioProvisioning.notifications.targetArn | quote }}
+            - name: MINIO_NOTIFICATION_PREFIX
+              value: {{ .Values.minioProvisioning.notifications.prefix | quote }}
+            - name: MINIO_NOTIFICATION_EVENTS
+              value: {{ .Values.minioProvisioning.notifications.events | quote }}
+            - name: MINIO_POLICY_NAME
+              value: {{ .Values.minioProvisioning.policyName | quote }}
+            - name: MINIO_ROOT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "durag.minioSecretName" . }}
+                  key: rootUser
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "durag.minioSecretName" . }}
+                  key: rootPassword
+            {{- if .Values.secrets.enabled }}
+            - name: MINIO_APP_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "durag.fullname" . }}-secrets
+                  key: MINIO_APP_ACCESS_KEY
+                  optional: true
+            - name: MINIO_APP_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "durag.fullname" . }}-secrets
+                  key: MINIO_APP_SECRET_KEY
+                  optional: true
+            {{- end }}
+          command:
+            - /bin/sh
+            - -ce
+            - |
+              MC_CFG="/tmp/mc"
+              echo "[*] Waiting for MinIO at http://${MINIO_ENDPOINT}..."
+              ATTEMPTS=0
+              until mc --config-dir "${MC_CFG}" alias set local "http://${MINIO_ENDPOINT}" "${MINIO_ROOT_USER}" "${MINIO_ROOT_PASSWORD}" >/dev/null 2>&1 \
+                && mc --config-dir "${MC_CFG}" ready local >/dev/null 2>&1; do
+                ATTEMPTS=$((ATTEMPTS + 1))
+                if [ "${ATTEMPTS}" -ge 30 ]; then
+                  echo "[-] Timed out waiting for MinIO"
+                  exit 1
+                fi
+                sleep 2
+              done
+              echo "[+] Connected to MinIO."
+
+              # Phase 1.2: Create durag-raw-documents bucket and enforce private policy + versioning
+              echo "[*] Ensuring bucket '${MINIO_BUCKET}' exists..."
+              mc --config-dir "${MC_CFG}" mb --ignore-existing "local/${MINIO_BUCKET}"
+              mc --config-dir "${MC_CFG}" anonymous set none "local/${MINIO_BUCKET}"
+
+              if [ "${MINIO_VERSIONING}" = "true" ]; then
+                echo "[*] Enabling bucket versioning on '${MINIO_BUCKET}'..."
+                mc --config-dir "${MC_CFG}" version enable "local/${MINIO_BUCKET}"
+              fi
+
+              # Phase 1.8: Create least-privilege IAM policy and app user scoped strictly to MINIO_BUCKET
+              cat <<EOF > /tmp/durag-bucket-policy.json
+              {
+                "Version": "2012-10-17",
+                "Statement": [
+                  {
+                    "Effect": "Allow",
+                    "Action": [
+                      "s3:GetBucketLocation",
+                      "s3:ListBucket",
+                      "s3:ListBucketVersions"
+                    ],
+                    "Resource": [
+                      "arn:aws:s3:::${MINIO_BUCKET}"
+                    ]
+                  },
+                  {
+                    "Effect": "Allow",
+                    "Action": [
+                      "s3:GetObject",
+                      "s3:GetObjectVersion",
+                      "s3:PutObject",
+                      "s3:DeleteObject"
+                    ],
+                    "Resource": [
+                      "arn:aws:s3:::${MINIO_BUCKET}/*"
+                    ]
+                  }
+                ]
+              }
+              EOF
+              echo "[*] Creating/updating least-privilege IAM policy '${MINIO_POLICY_NAME}'..."
+              mc --config-dir "${MC_CFG}" admin policy create local "${MINIO_POLICY_NAME}" /tmp/durag-bucket-policy.json
+
+              if [ -n "${MINIO_APP_ACCESS_KEY:-}" ] && [ -n "${MINIO_APP_SECRET_KEY:-}" ]; then
+                echo "[*] Provisioning least-privilege MinIO user '${MINIO_APP_ACCESS_KEY}'..."
+                mc --config-dir "${MC_CFG}" admin user add local "${MINIO_APP_ACCESS_KEY}" "${MINIO_APP_SECRET_KEY}"
+                mc --config-dir "${MC_CFG}" admin policy attach local "${MINIO_POLICY_NAME}" --user "${MINIO_APP_ACCESS_KEY}" || true
+                echo "[+] Least-privilege MinIO user provisioned."
+              fi
+
+              # Phase 1.3: Register bucket event notifications (ObjectCreated / ObjectRemoved -> NATS JetStream)
+              if [ "${MINIO_NOTIFICATIONS_ENABLED}" = "true" ]; then
+                echo "[*] Registering bucket notifications (${MINIO_NOTIFICATION_EVENTS}, prefix='${MINIO_NOTIFICATION_PREFIX}') -> ${MINIO_NOTIFICATION_ARN}..."
+                mc --config-dir "${MC_CFG}" event add "local/${MINIO_BUCKET}" "${MINIO_NOTIFICATION_ARN}" \
+                  --event "${MINIO_NOTIFICATION_EVENTS}" \
+                  --prefix "${MINIO_NOTIFICATION_PREFIX}" \
+                  --ignore-existing
+                echo "[+] Bucket notifications configured:"
+                mc --config-dir "${MC_CFG}" event list "local/${MINIO_BUCKET}"
+              fi
+          {{- with .Values.minioProvisioning.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

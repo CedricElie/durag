@@ -1,0 +1,12 @@
+dependencies:
+- name: minio
+  repository: https://charts.min.io/
+  version: 5.4.0
+- name: postgresql
+  repository: https://charts.bitnami.com/bitnami
+  version: 18.12.32
+- name: nats
+  repository: https://nats-io.github.io/k8s/helm/charts/
+  version: 2.15.3
+digest: sha256:d276ee07f5da3e5aeed04b6ffb4ff4fb4144e42535db3fdef7b443cc09cf2a0d
+generated: "2026-12-07T21:53:42.986942992+02:00"

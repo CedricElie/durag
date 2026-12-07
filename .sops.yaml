@@ -5,7 +5,7 @@
 creation_rules:
   - path_regex: .*/secrets.*\.ya?ml$
     # Encrypt only sensitive leaf values, leaving structural keys in plaintext
-    encrypted_regex: '^(password|rootPassword|rootUser|openaiApiKey|geminiApiKey|.*Key|.*Secret|.*Token|POSTGRES_PASSWORD|MINIO_ROOT_PASSWORD)$'
+    encrypted_regex: '^(password|adminPassword|rootPassword|rootUser|appAccessKey|appSecretKey|openaiApiKey|geminiApiKey|.*Key|.*Secret|.*Token|POSTGRES_PASSWORD|POSTGRES_ADMIN_PASSWORD|MINIO_ROOT_PASSWORD)$'
     # Age public key recipients can be set here or via $SOPS_AGE_RECIPIENTS
     # Example recipient:
     # age: "age1..."

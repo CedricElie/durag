@@ -1,0 +1,174 @@
+{{- if .Values.backups.enabled }}
+{{- $backupClaim := .Values.backups.pvc.existingClaim | default (printf "%s-backups" (include "durag.fullname" .)) }}
+{{- if and .Values.postgresql.enabled .Values.backups.postgres.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "durag.fullname" . }}-backup-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup-postgres
+spec:
+  schedule: {{ .Values.backups.postgres.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            {{- include "durag.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: backup-postgres
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: {{ include "durag.serviceAccountName" . }}
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 1001
+            fsGroup: 1001
+          {{- with .Values.backups.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: pg-dump
+              image: "{{ .Values.backups.postgres.image.repository }}:{{ .Values.backups.postgres.image.tag }}"
+              imagePullPolicy: {{ .Values.backups.postgres.image.pullPolicy }}
+              env:
+                - name: PGHOST
+                  valueFrom:
+                    configMapKeyRef:
+                      name: {{ include "durag.fullname" . }}-config
+                      key: POSTGRES_HOST
+                - name: PGPORT
+                  valueFrom:
+                    configMapKeyRef:
+                      name: {{ include "durag.fullname" . }}-config
+                      key: POSTGRES_PORT
+                - name: PGDATABASE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: {{ include "durag.fullname" . }}-config
+                      key: POSTGRES_DB
+                - name: PGUSER
+                  value: "postgres"
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "durag.postgresSecretName" . }}
+                      key: postgres-password
+                - name: RETENTION_DAYS
+                  value: {{ .Values.backups.retentionDays | default 14 | quote }}
+              command:
+                - /bin/sh
+                - -ce
+                - |
+                  mkdir -p /backups/postgres
+                  TS="$(date -u +%Y%m%d-%H%M%S)"
+                  OUT="/backups/postgres/${PGDATABASE}-${TS}.dump"
+                  echo "[*] Starting PostgreSQL backup to ${OUT}..."
+                  pg_dump -Fc --no-owner --no-acl -f "${OUT}"
+                  chmod 640 "${OUT}"
+                  echo "[+] Backup written ($(du -h "${OUT}" | awk '{print $1}'))."
+                  find /backups/postgres -type f -name "*.dump" -mtime "+${RETENTION_DAYS}" -delete
+                  echo "[+] Retention pruning complete (>${RETENTION_DAYS} days)."
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+              {{- with .Values.backups.postgres.resources }}
+              resources:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: {{ $backupClaim }}
+{{- end }}
+{{- if and .Values.minio.enabled .Values.backups.minio.enabled }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "durag.fullname" . }}-backup-minio
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup-minio
+spec:
+  schedule: {{ .Values.backups.minio.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            {{- include "durag.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: backup-minio
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: {{ include "durag.serviceAccountName" . }}
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 1001
+            fsGroup: 1001
+          {{- with .Values.backups.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: minio-mirror
+              image: "{{ .Values.backups.minio.image.repository }}:{{ .Values.backups.minio.image.tag }}"
+              imagePullPolicy: {{ .Values.backups.minio.image.pullPolicy }}
+              env:
+                - name: MINIO_ENDPOINT
+                  valueFrom:
+                    configMapKeyRef:
+                      name: {{ include "durag.fullname" . }}-config
+                      key: MINIO_ENDPOINT
+                - name: MINIO_BUCKET
+                  valueFrom:
+                    configMapKeyRef:
+                      name: {{ include "durag.fullname" . }}-config
+                      key: MINIO_BUCKET_NAME
+                - name: MINIO_ROOT_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "durag.minioSecretName" . }}
+                      key: rootUser
+                - name: MINIO_ROOT_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "durag.minioSecretName" . }}
+                      key: rootPassword
+              command:
+                - /bin/sh
+                - -ce
+                - |
+                  MC_CFG="/tmp/mc"
+                  DEST="/backups/minio/${MINIO_BUCKET}"
+                  mkdir -p "${DEST}"
+                  mc --config-dir "${MC_CFG}" alias set local "http://${MINIO_ENDPOINT}" "${MINIO_ROOT_USER}" "${MINIO_ROOT_PASSWORD}"
+                  echo "[*] Mirroring local/${MINIO_BUCKET} -> ${DEST}..."
+                  mc --config-dir "${MC_CFG}" mirror --overwrite "local/${MINIO_BUCKET}" "${DEST}"
+                  echo "[+] MinIO mirror completed successfully."
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+              {{- with .Values.backups.minio.resources }}
+              resources:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: {{ $backupClaim }}
+{{- end }}
+{{- end }}

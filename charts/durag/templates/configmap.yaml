@@ -8,6 +8,11 @@ metadata:
 data:
   LOG_LEVEL: {{ .Values.config.logLevel | default "INFO" | quote }}
   MINIO_BUCKET_NAME: {{ .Values.config.minio.bucket | default "durag-raw-documents" | quote }}
+  MINIO_ENDPOINT: {{ .Values.config.minio.endpoint | default (printf "%s-minio:%s" (include "durag.fullname" .) (.Values.config.minio.port | default "9000" | toString)) | quote }}
   POSTGRES_DB: {{ .Values.config.postgres.database | default "durag" | quote }}
+  POSTGRES_USER: {{ .Values.config.postgres.username | default "durag" | quote }}
   POSTGRES_HOST: {{ .Values.config.postgres.host | default (printf "%s-postgresql" (include "durag.fullname" .)) | quote }}
   POSTGRES_PORT: {{ .Values.config.postgres.port | default "5432" | quote }}
+  NATS_URL: {{ .Values.config.nats.url | default (printf "nats://%s-nats:%s" (include "durag.fullname" .) (.Values.config.nats.port | default "4222" | toString)) | quote }}
+  NATS_STREAM: {{ .Values.config.nats.stream | default "DURAG_DOCUMENTS" | quote }}
+  NATS_SUBJECT: {{ .Values.config.nats.subject | default "durag.documents.events" | quote }}

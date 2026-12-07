@@ -1,0 +1,89 @@
+{{- if and .Values.nats.enabled .Values.natsInit.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "durag.fullname" . }}-nats-init
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: nats-init
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "1"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 5
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- include "durag.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: nats-init
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ include "durag.serviceAccountName" . }}
+      containers:
+        - name: nats-init
+          image: "{{ .Values.natsInit.image.repository }}:{{ .Values.natsInit.image.tag }}"
+          imagePullPolicy: {{ .Values.natsInit.image.pullPolicy }}
+          env:
+            - name: NATS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "durag.fullname" . }}-config
+                  key: NATS_URL
+            - name: STREAM_NAME
+              value: {{ .Values.natsInit.stream.name | quote }}
+            - name: STREAM_SUBJECTS
+              value: {{ .Values.natsInit.stream.subjects | quote }}
+            - name: STREAM_MAX_MSGS
+              value: {{ .Values.natsInit.stream.maxMsgs | quote }}
+            - name: STREAM_MAX_BYTES
+              value: {{ .Values.natsInit.stream.maxBytes | quote }}
+            - name: STREAM_MAX_AGE
+              value: {{ .Values.natsInit.stream.maxAge | quote }}
+            - name: STREAM_REPLICAS
+              value: {{ .Values.natsInit.stream.replicas | quote }}
+          command:
+            - /bin/sh
+            - -ce
+            - |
+              echo "[*] Waiting for NATS JetStream at ${NATS_URL}..."
+              ATTEMPTS=0
+              until nats --server="${NATS_URL}" server check jetstream >/dev/null 2>&1; do
+                ATTEMPTS=$((ATTEMPTS + 1))
+                if [ "${ATTEMPTS}" -ge 30 ]; then
+                  echo "[-] Timed out waiting for NATS JetStream"
+                  exit 1
+                fi
+                sleep 2
+              done
+              echo "[+] NATS JetStream is ready."
+
+              if nats --server="${NATS_URL}" stream info "${STREAM_NAME}" >/dev/null 2>&1; then
+                echo "[+] JetStream stream '${STREAM_NAME}' already exists; ensuring config is up to date..."
+                nats --server="${NATS_URL}" stream edit "${STREAM_NAME}" \
+                  --subjects="${STREAM_SUBJECTS}" \
+                  --max-msgs="${STREAM_MAX_MSGS}" \
+                  --max-bytes="${STREAM_MAX_BYTES}" \
+                  --max-age="${STREAM_MAX_AGE}" \
+                  --force
+              else
+                echo "[*] Creating durable JetStream stream '${STREAM_NAME}' for subjects '${STREAM_SUBJECTS}'..."
+                nats --server="${NATS_URL}" stream add "${STREAM_NAME}" \
+                  --subjects="${STREAM_SUBJECTS}" \
+                  --storage=file \
+                  --retention=limits \
+                  --discard=old \
+                  --max-msgs="${STREAM_MAX_MSGS}" \
+                  --max-bytes="${STREAM_MAX_BYTES}" \
+                  --max-age="${STREAM_MAX_AGE}" \
+                  --replicas="${STREAM_REPLICAS}" \
+                  --defaults
+              fi
+              echo "[+] JetStream stream '${STREAM_NAME}' is configured."
+          {{- with .Values.natsInit.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

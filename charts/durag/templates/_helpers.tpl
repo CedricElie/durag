@@ -63,3 +63,25 @@ Create the name of the service account to use
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{/*
+Resolve the Secret name holding MinIO credentials (existingSecret or subchart default).
+*/}}
+{{- define "durag.minioSecretName" -}}
+{{- if .Values.minio.existingSecret }}
+{{- .Values.minio.existingSecret }}
+{{- else }}
+{{- printf "%s-minio" (include "durag.fullname" .) }}
+{{- end }}
+{{- end }}
+
+{{/*
+Resolve the Secret name holding PostgreSQL credentials (existingSecret or subchart default).
+*/}}
+{{- define "durag.postgresSecretName" -}}
+{{- if .Values.postgresql.auth.existingSecret }}
+{{- .Values.postgresql.auth.existingSecret }}
+{{- else }}
+{{- printf "%s-postgresql" (include "durag.fullname" .) }}
+{{- end }}
+{{- end }}

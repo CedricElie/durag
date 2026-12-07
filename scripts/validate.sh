@@ -90,7 +90,16 @@ else
     echo "SKIPPED (python3 not installed)"
 fi
 
-# 2. Helm Linting (Base chart)
+# 2. Helm Subchart Dependencies Check
+if command -v helm >/dev/null 2>&1; then
+    if [ ! -d "${CHARTS_DIR}/charts" ] || [ -z "$(ls -A "${CHARTS_DIR}/charts"/*.tgz 2>/dev/null || true)" ]; then
+        echo -n "[*] Building missing Helm subchart dependencies... "
+        helm dependency build "${CHARTS_DIR}" >/dev/null 2>&1
+        echo "DONE"
+    fi
+fi
+
+# 3. Helm Linting (Base chart)
 echo -n "[*] Running Helm lint (base values)... "
 if command -v helm >/dev/null 2>&1; then
     helm lint "${CHARTS_DIR}" >/dev/null 2>&1
@@ -99,7 +108,7 @@ else
     echo "SKIPPED (helm not installed)"
 fi
 
-# 3. Helm Linting (Local environment values)
+# 4. Helm Linting (Local environment values)
 echo -n "[*] Running Helm lint (local values)... "
 if command -v helm >/dev/null 2>&1; then
     helm lint "${CHARTS_DIR}" -f "${CHARTS_DIR}/values-local.yaml" >/dev/null 2>&1
@@ -108,10 +117,20 @@ else
     echo "SKIPPED (helm not installed)"
 fi
 
-# 4. Helm Template Dry-Run Rendering
+# 5. Helm Linting (Production multi-node values)
+echo -n "[*] Running Helm lint (prod values)... "
+if command -v helm >/dev/null 2>&1; then
+    helm lint "${CHARTS_DIR}" -f "${CHARTS_DIR}/values-prod.yaml" >/dev/null 2>&1
+    echo "PASSED"
+else
+    echo "SKIPPED (helm not installed)"
+fi
+
+# 6. Helm Template Dry-Run Rendering
 echo -n "[*] Testing Helm template rendering... "
 if command -v helm >/dev/null 2>&1; then
     helm template durag "${CHARTS_DIR}" -f "${CHARTS_DIR}/values-local.yaml" >/dev/null 2>&1
+    helm template durag "${CHARTS_DIR}" -f "${CHARTS_DIR}/values-prod.yaml" >/dev/null 2>&1
     echo "PASSED"
 else
     echo "SKIPPED (helm not installed)"

@@ -1,0 +1,78 @@
+{{- if and .Values.backups.enabled .Values.backups.pvc.create (not .Values.backups.pvc.existingClaim) }}
+{{- $pvcName := printf "%s-backups" (include "durag.fullname" .) }}
+{{- $existingPvc := lookup "v1" "PersistentVolumeClaim" .Release.Namespace $pvcName }}
+{{- $pvcBound := and $existingPvc (eq (dig "status" "phase" "" $existingPvc) "Bound") }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $pvcName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backups
+spec:
+  accessModes:
+    - {{ .Values.backups.pvc.accessMode | default "ReadWriteOnce" | quote }}
+  {{- if .Values.backups.pvc.storageClassName }}
+  storageClassName: {{ .Values.backups.pvc.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.backups.pvc.size | default "20Gi" | quote }}
+{{- if not $pvcBound }}
+---
+# Binds WaitForFirstConsumer backup PVCs immediately on install and prepares backup directories
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "durag.fullname" . }}-backups-init
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backups-init
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      labels:
+        {{- include "durag.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: backups-init
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ include "durag.serviceAccountName" . }}
+      securityContext:
+        fsGroup: 1001
+        fsGroupChangePolicy: OnRootMismatch
+      {{- with .Values.backups.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: init-backups-dir
+          image: "{{ .Values.backups.minio.image.repository }}:{{ .Values.backups.minio.image.tag }}"
+          imagePullPolicy: {{ .Values.backups.minio.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -ce
+            - |
+              mkdir -p /backups/postgres /backups/minio
+              chown -R 1001:1001 /backups/postgres /backups/minio
+              chmod 775 /backups/postgres /backups/minio
+              echo "[+] Backup volume bound and initialized."
+          volumeMounts:
+            - name: backups
+              mountPath: /backups
+          resources:
+            requests:
+              cpu: "25m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "64Mi"
+      volumes:
+        - name: backups
+          persistentVolumeClaim:
+            claimName: {{ $pvcName }}
+{{- end }}
+{{- end }}

@@ -1,5 +1,4 @@
 # Patterns to ignore when packaging a chart.
-*.tgz
 .git/
 .gitignore
 .gitattributes

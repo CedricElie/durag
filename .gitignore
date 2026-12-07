@@ -37,6 +37,7 @@ oauth*.json
 kubeconfig*
 *.kubeconfig
 helm-secrets/
+charts/*/charts/*.tgz
 *secret.yaml
 *secrets.yaml
 !charts/*/templates/*secret*.yaml
@@ -76,6 +77,7 @@ eval_corpus/
 *.sqlite3
 *.dump
 *.sql
+!charts/*/files/migrations/*.sql
 *.tar.gz
 *.bak
 

@@ -1,0 +1,110 @@
+name: Release & Publish Helm Chart
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release-helm:
+    name: Package & Publish durag Helm Chart
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate SemVer tag and chart version
+        id: meta
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: Tag '${TAG}' is not valid Semantic Versioning (expected vMAJOR.MINOR.PATCH)."
+            exit 1
+          fi
+
+          CHART_VERSION="$(awk '/^version:/ {print $2}' charts/durag/Chart.yaml | tr -d '\"'\''')"
+          if [ "${CHART_VERSION}" != "${VERSION}" ]; then
+            echo "Error: charts/durag/Chart.yaml version (${CHART_VERSION}) does not match tag (${VERSION})."
+            exit 1
+          fi
+
+          OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          IS_PRERELEASE="false"
+          if [[ "${VERSION}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "owner_lower=${OWNER_LOWER}" >> "${GITHUB_OUTPUT}"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "Validated SemVer release ${TAG} (chart version ${CHART_VERSION})."
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.14.0
+
+      - name: Build Helm subchart dependencies
+        run: |
+          helm repo add minio https://charts.min.io/
+          helm repo add bitnami https://charts.bitnami.com/bitnami
+          helm repo add nats https://nats-io.github.io/k8s/helm/charts/
+          helm dependency build charts/durag
+
+      - name: Lint and template Helm chart
+        run: |
+          helm lint charts/durag
+          helm lint charts/durag -f charts/durag/values-local.yaml
+          helm lint charts/durag -f charts/durag/values-prod.yaml
+          helm template durag charts/durag -f charts/durag/values-local.yaml > /dev/null
+          helm template durag charts/durag -f charts/durag/values-prod.yaml > /dev/null
+
+      - name: Package Helm chart artifact
+        run: |
+          mkdir -p dist
+          helm package charts/durag \
+            --destination dist \
+            --version "${{ steps.meta.outputs.version }}" \
+            --app-version "${{ steps.meta.outputs.version }}"
+          (cd dist && sha256sum "durag-${{ steps.meta.outputs.version }}.tgz" > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload Helm chart workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: durag-helm-chart-${{ steps.meta.outputs.version }}
+          path: |
+            dist/durag-${{ steps.meta.outputs.version }}.tgz
+            dist/SHA256SUMS.txt
+
+      - name: Publish Helm chart to GHCR (OCI)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          helm push "dist/durag-${{ steps.meta.outputs.version }}.tgz" "oci://ghcr.io/${{ steps.meta.outputs.owner_lower }}/charts"
+
+      - name: Publish GitHub Release with Helm chart artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PRERELEASE_FLAG=""
+          if [ "${{ steps.meta.outputs.is_prerelease }}" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          gh release create "${{ steps.meta.outputs.tag }}" \
+            "dist/durag-${{ steps.meta.outputs.version }}.tgz" \
+            "dist/SHA256SUMS.txt" \
+            --title "durag ${{ steps.meta.outputs.tag }}" \
+            --generate-notes \
+            ${PRERELEASE_FLAG}

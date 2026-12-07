@@ -18,7 +18,7 @@ def main():
         def info():
             """Display environment and version information."""
             click.echo(f"durag version: {__version__}")
-            click.echo("Status: Phase 0 bootstrap initialized")
+            click.echo("Status: Phase 1 storage infrastructure ready")
 
         cli()
     except ImportError:

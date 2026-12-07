@@ -1,0 +1,96 @@
+{{- if and .Values.postgresql.enabled .Values.dbMigrations.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "durag.fullname" . }}-db-migrate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: db-migrations
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 5
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- include "durag.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: db-migrations
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ include "durag.serviceAccountName" . }}
+      containers:
+        - name: db-migrate
+          image: "{{ .Values.dbMigrations.image.repository }}:{{ .Values.dbMigrations.image.tag }}"
+          imagePullPolicy: {{ .Values.dbMigrations.image.pullPolicy }}
+          env:
+            - name: PGHOST
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "durag.fullname" . }}-config
+                  key: POSTGRES_HOST
+            - name: PGPORT
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "durag.fullname" . }}-config
+                  key: POSTGRES_PORT
+            - name: PGDATABASE
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "durag.fullname" . }}-config
+                  key: POSTGRES_DB
+            - name: PGUSER
+              value: "postgres"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "durag.postgresSecretName" . }}
+                  key: postgres-password
+          command:
+            - /bin/sh
+            - -ce
+            - |
+              echo "[*] Waiting for PostgreSQL at ${PGHOST}:${PGPORT}/${PGDATABASE}..."
+              ATTEMPTS=0
+              until pg_isready -h "${PGHOST}" -p "${PGPORT}" -U "${PGUSER}" -d "${PGDATABASE}" >/dev/null 2>&1; do
+                ATTEMPTS=$((ATTEMPTS + 1))
+                if [ "${ATTEMPTS}" -ge 30 ]; then
+                  echo "[-] Timed out waiting for PostgreSQL"
+                  exit 1
+                fi
+                sleep 2
+              done
+              echo "[+] PostgreSQL is accepting connections."
+
+              psql -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());"
+
+              for FILE in $(ls /migrations/*.sql | sort); do
+                VERSION="$(basename "${FILE}")"
+                ALREADY_APPLIED="$(psql -tAc "SELECT 1 FROM schema_migrations WHERE version = '${VERSION}';")"
+                if [ "${ALREADY_APPLIED}" = "1" ]; then
+                  echo "[=] Migration ${VERSION} already applied; skipping."
+                else
+                  echo "[*] Applying migration ${VERSION}..."
+                  psql -v ON_ERROR_STOP=1 -f "${FILE}"
+                  psql -v ON_ERROR_STOP=1 -c "INSERT INTO schema_migrations (version) VALUES ('${VERSION}') ON CONFLICT (version) DO NOTHING;"
+                  echo "[+] Applied migration ${VERSION}."
+                fi
+              done
+
+              echo "[+] All schema migrations complete."
+          volumeMounts:
+            - name: migrations
+              mountPath: /migrations
+              readOnly: true
+          {{- with .Values.dbMigrations.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: migrations
+          configMap:
+            name: {{ include "durag.fullname" . }}-db-migrations
+{{- end }}
