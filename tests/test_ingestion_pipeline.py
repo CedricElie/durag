@@ -15,16 +15,13 @@ from durag.ingestion.service import IngestionService
 from durag.storage.minio_client import StoredObjectInfo
 from durag.storage.postgres_repo import ChunkRecord, DocumentRecord
 from durag.worker.consumer import MinIOEventProcessor, parse_minio_event_payload
+from test_parsing_quality import _build_minimal_pdf
 
-SAMPLE_PDF = (
-    b"%PDF-1.4\n"
-    b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
-    b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-    b"3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n"
-    b"4 0 obj << /Length 90 >> stream\n"
-    b"BT (INCIDENT REPORT) Tj (Kubernetes pod OOMKilled root cause analysis and remediation steps.) Tj ET\n"
-    b"endstream endobj\n"
-    b"%%EOF\n"
+SAMPLE_PDF = _build_minimal_pdf(
+    [
+        "INCIDENT REPORT",
+        "Kubernetes pod OOMKilled root cause analysis and remediation steps.",
+    ]
 )
 
 

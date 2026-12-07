@@ -44,8 +44,17 @@ def _parse_docx_with_python_docx(data: bytes) -> list[ParsedElement]:
             if not text:
                 continue
             style_name = (para.style.name if para.style else "") or ""
-            if style_name.lower().startswith("heading"):
-                digits = "".join(ch for ch in style_name if ch.isdigit())
+            raw_style_val = ""
+            ppr = child.find(f"{_W_NS}pPr")
+            if ppr is not None:
+                pstyle = ppr.find(f"{_W_NS}pStyle")
+                if pstyle is not None:
+                    raw_style_val = pstyle.attrib.get(f"{_W_NS}val", "")
+            effective_style = (
+                style_name if style_name.lower().startswith("heading") else raw_style_val
+            )
+            if effective_style.lower().startswith("heading"):
+                digits = "".join(ch for ch in effective_style if ch.isdigit())
                 level = int(digits) if digits else 1
                 heading_stack = [(lvl, h) for lvl, h in heading_stack if lvl < level]
                 heading_stack.append((level, text))
