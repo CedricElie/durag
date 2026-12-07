@@ -18,15 +18,17 @@
 
 | Component | Choice |
 |---|---|
-| Language | Python |
-| Object store | MinIO (S3-compatible, Helm subchart) |
-| Metadata DB | PostgreSQL (Helm subchart) |
-| Search index | pgvector (enabled in PostgreSQL; Qdrant optional) |
+| Language | Python (3.9+ / 3.11 runtime) |
+| Object store | MinIO (S3-compatible, Helm subchart, single & multi-node) |
+| Metadata DB | PostgreSQL 18 (Helm subchart with automated schema migrations) |
+| Search index | `pgvector` (HNSW cosine index) + PostgreSQL `tsvector` GIN index |
+| Event queue | NATS JetStream (file-backed PVC, Helm subchart) |
+| Ingestion API & CLI | FastAPI + Uvicorn + Click (`durag import`, `durag serve-ingestion`, `durag run-consumer`) |
 | Email ingestion | `google-api-python-client` (Gmail), `msal` + `requests` (Microsoft Graph), `imaplib` (generic IMAP) |
 | Parsing | Docling (evaluating); Unstructured and LlamaParse as alternatives |
 | LLM | Ollama (local default) / OpenAI API (optional) |
 | Orchestration | LlamaIndex (optional) |
-| Deployment | Kubernetes (packaged via Helm) |
+| Deployment & Releases | Kubernetes via Helm (`oci://ghcr.io/cedricelie/charts/durag`, SemVer GitHub Releases) |
 
 ## Architecture overview
 
@@ -66,20 +68,28 @@ Two main paths: a **write path** for collecting and indexing documents, and a **
 # 1. Bootstrap the local 3-node Kind cluster and local registry (localhost:5001)
 ./day-0/bootstrap.sh
 
-# 2. Fetch Helm subchart dependencies (MinIO & PostgreSQL with pgvector)
+# 2. Fetch Helm subchart dependencies (MinIO, PostgreSQL/pgvector, NATS JetStream)
 helm repo add minio https://charts.min.io/ --force-update
 helm repo add bitnami https://charts.bitnami.com/bitnami --force-update
+helm repo add nats https://nats-io.github.io/k8s/helm/charts/ --force-update
 helm dependency build ./charts/durag
 
-# 3. Run fast Tier-1 local validation (Python tests + Helm lint/template)
+# 3. Run fast Tier-1 local validation (Python unit tests + Helm lint/template across all profiles)
 ./scripts/validate.sh
 
-# 4. Deploy durag (MinIO + PostgreSQL/pgvector) to the local Kind cluster
+# 4. Build and push the durag container image to the local Kind registry
+docker build -t localhost:5001/durag:0.3.0 .
+docker push localhost:5001/durag:0.3.0
+
+# 5. Deploy durag (MinIO, PostgreSQL/pgvector, NATS, Ingestion API, Event Consumer, Backups)
 helm upgrade --install durag ./charts/durag \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \
   --wait
+
+# 6. Run live in-cluster Helm verification tests (pgvector HNSW + E2E ingestion pipeline)
+helm test durag -n durag --logs
 ```
 
 ### Quickstart on Windows (PowerShell)
@@ -87,13 +97,37 @@ helm upgrade --install durag ./charts/durag \
 Run the end-to-end Kind deployment script from the repository root (compatible with Windows PowerShell 5.1 and PowerShell 7):
 
 ```powershell
-# Bootstraps Kind + local registry, builds Helm dependencies, deploys durag, and verifies MinIO & pgvector
-.\scripts\deploy-kind.ps1
+# Bootstraps Kind + local registry, builds/pushes durag image, builds Helm dependencies, deploys durag, and verifies services
+.\scripts\deploy-kind.ps1 -BuildImage
 
-# Optional flags: enable ingress, build/push local image, or pass SOPS secrets
+# Optional flags: enable ingress, skip bootstrap on existing cluster, pass SOPS secrets, or dry-run
 .\scripts\deploy-kind.ps1 -WithIngress -BuildImage
 .\scripts\deploy-kind.ps1 -SkipBootstrap -SecretsFile .\charts\durag\secrets.yaml
 .\scripts\deploy-kind.ps1 -SkipBootstrap -DryRun
+```
+
+### Importing documents via CLI
+
+```bash
+# Forward the Ingestion Service port locally
+kubectl port-forward -n durag svc/durag-ingestion 8000:8000
+
+# Import one or more PDF, DOCX, or XLSX files with optional tags
+durag import report.pdf metrics.xlsx --tags ops,incident
+durag import report.pdf --json
+```
+
+### Installing from the published OCI Helm chart
+
+Each SemVer tag (`vX.Y.Z`) automatically publishes a packaged chart to GitHub Releases and GHCR:
+
+```bash
+helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
+  --version 0.3.0 \
+  --namespace durag \
+  --create-namespace \
+  -f ./charts/durag/values-local.yaml \
+  --wait
 ```
 
 ### Documentation

@@ -6,67 +6,65 @@ Each phase produces a working, testable increment. Later phases depend on earlie
 
 ---
 
-## Phase 0 — Project bootstrap, local Kubernetes environment, and Helm scaffolding
+## Phase 0 — Project bootstrap, local Kubernetes environment, and Helm scaffolding ✅ *(Completed — v0.1.0)*
 
 Set up the development environment, repository structure, local K8s cluster, and the primary Helm chart (`charts/durag`) before writing application code. All Kubernetes resources must be defined and packaged via Helm from day one.
 
-| ID | Task | Deliverable | Depends on |
-|---|---|---|---|
-| 0.1 | Provision local Kubernetes cluster (k3s, minikube, or kind) | Running cluster with `kubectl` access | — |
-| 0.2 | Scaffold primary `durag` Helm chart (`charts/durag`) with `Chart.yaml`, base `values.yaml`, `templates/_helpers.tpl`, `.helmignore`, and linting CI | Buildable, lintable Helm chart structure | 0.1 |
-| 0.3 | Set up container registry (local or private) | Registry accessible from cluster and Helm image values | 0.1 |
-| 0.4 | Configure Helm release namespace and resource quotas in chart templates/values | `durag` namespace with quota manifests managed via Helm | 0.2 |
-| 0.5 | Set up Python project structure (`pyproject.toml`, linting, tests) | Buildable Python package in `src/durag/` | — |
-| 0.6 | Create base multi-stage `Dockerfile` for durag services | Image tag strategy aligned with Helm `image.tag` values | 0.5 |
-| 0.7 | Set up Two-Tier validation strategy (Tier 1: fast local pre-flight runner `scripts/validate.sh`; Tier 2: GitHub Actions CI pipeline) | Local validation in <3s and green PR CI pipeline | 0.2, 0.6 |
-| 0.8 | Implement Kubernetes secret management using SOPS / helm-secrets (with age encryption) | Secrets workflow integrated with Helm values (`.sops.yaml`, `templates/secrets.yaml`) and documented | 0.2 |
-| 0.9 | Agree data policy: retention, backup targets, encryption-at-rest, model hosting (PAUSED - deferred) | Signed-off policy document | — |
+| ID | Status | Task | Deliverable | Depends on |
+|---|---|---|---|---|
+| 0.1 | Done | Provision local Kubernetes cluster (k3s, minikube, or kind) | Running cluster with `kubectl` access (`day-0/bootstrap.sh`, `day-0/bootstrap.ps1`) | — |
+| 0.2 | Done | Scaffold primary `durag` Helm chart (`charts/durag`) with `Chart.yaml`, base `values.yaml`, `templates/_helpers.tpl`, `.helmignore`, and linting CI | Buildable, lintable Helm chart structure | 0.1 |
+| 0.3 | Done | Set up container registry (local or private) | Local registry (`localhost:5001`) wired into Kind cluster | 0.1 |
+| 0.4 | Done | Configure Helm release namespace and resource quotas in chart templates/values | `durag` namespace with `ResourceQuota` and `LimitRange` managed via Helm | 0.2 |
+| 0.5 | Done | Set up Python project structure (`pyproject.toml`, linting, tests) | Buildable Python package in `src/durag/` | — |
+| 0.6 | Done | Create base multi-stage `Dockerfile` for durag services | Non-root Python 3.11 image aligned with Helm `image.tag` values | 0.5 |
+| 0.7 | Done | Set up Two-Tier validation strategy (Tier 1: fast local pre-flight runner `scripts/validate.sh`; Tier 2: GitHub Actions CI pipeline) | Local validation in <3s and green PR CI + SemVer release pipelines | 0.2, 0.6 |
+| 0.8 | Done | Implement Kubernetes secret management using SOPS / helm-secrets (with age encryption) | Secrets workflow integrated with Helm values (`.sops.yaml`, `templates/secrets.yaml`) and documented | 0.2 |
+| 0.9 | Paused | Agree data policy: retention, backup targets, encryption-at-rest, model hosting (PAUSED - deferred) | Signed-off policy document | — |
 
-**Exit criteria:** `helm lint charts/durag` passes; base chart installs via `helm upgrade --install durag ./charts/durag --namespace durag --create-namespace`; secrets and namespace quotas are managed declaratively.
+**Exit criteria:** ✅ `helm lint charts/durag` passes; base chart installs via `helm upgrade --install durag ./charts/durag --namespace durag --create-namespace`; secrets and namespace quotas are managed declaratively.
 
 ---
 
-## Phase 1 — Storage infrastructure on Kubernetes via Helm
+## Phase 1 — Storage infrastructure on Kubernetes via Helm ✅ *(Completed — v0.2.0)*
 
 Deploy stateful backing services as Helm dependencies/subcharts under `charts/durag`.
 
-| ID | Task | Deliverable | Depends on |
-|---|---|---|---|
-| 1.1 | Add MinIO as a Helm chart dependency in `Chart.yaml` with values for persistence and single/multi-node | MinIO deployed via `helm dependency update` with PVC storage | 0.1, 0.2 |
-| 1.2 | Create `durag-raw-documents` bucket and bucket policy via Helm post-install hook or MinIO provisioning Job | Bucket automatically provisioned upon Helm install | 1.1 |
-| 1.3 | Configure MinIO bucket notifications (`ObjectCreated`, `ObjectRemoved`) via Helm values/job | Events flowing to queue endpoint | 1.2 |
-| 1.4 | Add PostgreSQL with pgvector as a Helm chart dependency (Bitnami or CloudNativePG) with PV storage | PostgreSQL running with vector extension via Helm | 0.1, 0.2 |
-| 1.5 | Create metadata registry schema migrations (packaged as a Helm pre-upgrade/install migration Job) | Database schema and tables automatically initialized via Helm | 1.4 |
-| 1.6 | Verify pgvector indexing and vector extension in PostgreSQL Helm deployment | Vector search queries operational in cluster | 1.4, 1.5 |
-| 1.7 | Add durable event queue (Redis Streams or NATS) as a Helm chart dependency | Queue deployed and connected via Helm release | 0.2, 1.3 |
-| 1.8 | Manage MinIO and PostgreSQL service accounts and credentials via Helm-managed K8s Secrets | Least-privilege credentials templated in Helm | 1.1, 0.8 |
-| 1.9 | Package backup CronJobs into Helm chart templates (MinIO mirror + pg_dump to backup PVC) | Automated daily backups deployed via `charts/durag/templates/backup-cronjobs.yaml` | 1.1, 1.4 |
+| ID | Status | Task | Deliverable | Depends on |
+|---|---|---|---|---|
+| 1.1 | Done | Add MinIO as a Helm chart dependency in `Chart.yaml` with values for persistence and single/multi-node | MinIO (`5.4.0`, `pgsty/silo` drop-in) deployed via `helm dependency build` with PVC storage (`values-local.yaml` single-node, `values-prod.yaml` multi-node) | 0.1, 0.2 |
+| 1.2 | Done | Create `durag-raw-documents` bucket and bucket policy via Helm post-install hook or MinIO provisioning Job | Bucket automatically provisioned (private, versioning enabled) via `templates/minio-provision-job.yaml` | 1.1 |
+| 1.3 | Done | Configure MinIO bucket notifications (`ObjectCreated`, `ObjectRemoved`) via Helm values/job | `put,delete` events on `originals/` flowing to NATS JetStream (`DURAG_DOCUMENTS`) | 1.2 |
+| 1.4 | Done | Add PostgreSQL with pgvector as a Helm chart dependency (Bitnami or CloudNativePG) with PV storage | Bitnami PostgreSQL 18 (`18.12.32`) running with portable `pgvector 0.8.7` overlay and PVC storage | 0.1, 0.2 |
+| 1.5 | Done | Create metadata registry schema migrations (packaged as a Helm pre-upgrade/install migration Job) | `files/migrations/001_initial_schema.sql` executed idempotently via `templates/db-migrate-job.yaml` | 1.4 |
+| 1.6 | Done | Verify pgvector indexing and vector extension in PostgreSQL Helm deployment | HNSW cosine & `tsvector` GIN indexes verified in-cluster via `helm test` (`templates/tests/test-pgvector.yaml`) | 1.4, 1.5 |
+| 1.7 | Done | Add durable event queue (Redis Streams or NATS) as a Helm chart dependency | NATS JetStream (`nats/nats:2.15.3`) with file-backed PVC and `templates/nats-init-job.yaml` | 0.2, 1.3 |
+| 1.8 | Done | Manage MinIO and PostgreSQL service accounts and credentials via Helm-managed K8s Secrets | SOPS-compatible `durag-secrets` + least-privilege `durag-raw-documents-rw` MinIO IAM user (`durag-app`) and `durag` DB role | 1.1, 0.8 |
+| 1.9 | Done | Package backup CronJobs into Helm chart templates (MinIO mirror + pg_dump to backup PVC) | Automated daily `pg_dump` + `mc mirror` CronJobs (`templates/backup-cronjobs.yaml`, `templates/backup-pvc.yaml`) | 1.1, 1.4 |
 
-**Exit criteria:** Running `helm upgrade --install durag ./charts/durag` provisions MinIO, PostgreSQL, and the event queue; schema migrations run via Helm hook; backups are scheduled.
+**Exit criteria:** ✅ Running `helm upgrade --install durag ./charts/durag` provisions MinIO, PostgreSQL/`pgvector`, and NATS JetStream; schema migrations and bucket/stream provisioning run via Helm hooks; backups are scheduled and verified.
 
 ---
 
-## Phase 2 — Core ingestion service and CLI import
-
-## Phase 2 — Core ingestion service and CLI import
+## Phase 2 — Core ingestion service and CLI import ✅ *(Completed — v0.3.0)*
 
 Build the shared ingestion pipeline that every document source (CLI, Web UI, polling worker) uses, packaged into the `durag` Helm chart.
 
-| ID | Task | Deliverable | Depends on |
-|---|---|---|---|
-| 2.1 | Implement ingestion service: validate file type, size, content signature | Python module with accept/reject logic | 0.5 |
-| 2.2 | Implement SHA-256 content hashing and deduplication check against metadata registry | Duplicate detection working | 2.1, 1.5 |
-| 2.3 | Implement MinIO upload: generate object key (`originals/<type>/YYYY/MM/DD/<uuid>_<safe-name>`) | Objects stored with correct key structure | 2.1, 1.2 |
-| 2.4 | Record provenance and pending metadata in PostgreSQL on upload | Metadata row created before object write completes | 2.3, 1.5 |
-| 2.5 | Implement CLI import command (`durag import <file> [--tags ...]`) | Working CLI that imports files end-to-end | 2.1–2.4 |
-| 2.6 | Implement event consumer: listen to MinIO object events from the durable queue | Worker receives and acknowledges events | 1.7 |
-| 2.7 | Make event consumer idempotent: check object existence/version, deduplicate event IDs | Safe to replay events | 2.6, 1.5 |
-| 2.8 | Implement per-file status reporting (accepted, duplicate, rejected, reason) | CLI shows clear status per file | 2.5 |
-| 2.9 | Write integration tests: import → MinIO → event → metadata row | Tests pass against K8s-deployed services | 2.1–2.7 |
-| 2.10 | Package Ingestion Service into Helm chart (`templates/ingestion-deployment.yaml`, `service.yaml`) | Service deployable and configurable via Helm values | 2.9, 0.2, 0.6 |
-| 2.11 | Package Event Consumer Worker into Helm chart (`templates/event-consumer-deployment.yaml`) | Worker pod processing queue deployed via Helm | 2.10, 0.2 |
+| ID | Status | Task | Deliverable | Depends on |
+|---|---|---|---|---|
+| 2.1 | Done | Implement ingestion service: validate file type, size, content signature | `src/durag/ingestion/validation.py` with size, extension, and PDF/DOCX/XLSX magic-byte validation | 0.5 |
+| 2.2 | Done | Implement SHA-256 content hashing and deduplication check against metadata registry | `src/durag/ingestion/hashing.py` + SHA-256 deduplication and provenance linking in `service.py` | 2.1, 1.5 |
+| 2.3 | Done | Implement MinIO upload: generate object key (`originals/<type>/YYYY/MM/DD/<uuid>_<safe-name>`) | `build_object_key()` + `src/durag/storage/minio_client.py` | 2.1, 1.2 |
+| 2.4 | Done | Record provenance and pending metadata in PostgreSQL on upload | `src/durag/storage/postgres_repo.py` creates `pending` document + provenance row before MinIO write completes | 2.3, 1.5 |
+| 2.5 | Done | Implement CLI import command (`durag import <file> [--tags ...]`) | `src/durag/cli.py` (`durag import` via HTTP API or `--direct`, plus `serve-ingestion` and `run-consumer`) | 2.1–2.4 |
+| 2.6 | Done | Implement event consumer: listen to MinIO object events from the durable queue | `src/durag/worker/consumer.py` durable NATS JetStream pull subscriber with explicit ack/nak | 1.7 |
+| 2.7 | Done | Make event consumer idempotent: check object existence/version, deduplicate event IDs | Atomic `ingestion_events` deduplication + `stat_object` existence/version check + `ObjectRemoved` tombstoning | 2.6, 1.5 |
+| 2.8 | Done | Implement per-file status reporting (accepted, duplicate, rejected, reason) | Structured `IngestionResult` rendered per-file with summary counts and `--json` mode in CLI | 2.5 |
+| 2.9 | Done | Write integration tests: import → MinIO → event → metadata row | 17 unit tests (`tests/test_validation.py`, `tests/test_ingestion_pipeline.py`) + live K8s E2E `helm test` (`templates/tests/test-ingestion-e2e.yaml`) | 2.1–2.7 |
+| 2.10 | Done | Package Ingestion Service into Helm chart (`templates/ingestion-deployment.yaml`, `service.yaml`) | FastAPI service (`src/durag/ingestion/api.py`) packaged in `ingestion-deployment.yaml` and `ingestion-service.yaml` | 2.9, 0.2, 0.6 |
+| 2.11 | Done | Package Event Consumer Worker into Helm chart (`templates/event-consumer-deployment.yaml`) | Worker Deployment (`event-consumer-deployment.yaml`) with liveness/readiness heartbeat probes | 2.10, 0.2 |
 
-**Exit criteria:** `durag import report.pdf` stores the original in MinIO, creates a metadata record, and the Helm-deployed event worker picks up the event.
+**Exit criteria:** ✅ `durag import report.pdf` stores the original in MinIO, creates a metadata record, and the Helm-deployed event worker picks up the NATS JetStream event and transitions document status.
 
 ---
 
@@ -240,48 +238,59 @@ All Kubernetes workloads and infrastructure are packaged and managed through a s
 
 ```
 charts/durag/
-├── Chart.yaml                  # Chart metadata, versioning, subchart dependencies
-├── values.yaml                 # Base default values and component toggle flags
-├── values-local.yaml           # Local environment overrides (k3s/kind, local storage, NodePort)
-├── values-prod.yaml            # Production overrides (HA replicas, PVC storage classes, TLS Ingress)
+├── Chart.yaml                       # Chart metadata, versioning, subchart dependencies
+├── Chart.lock                       # Pinned subchart dependency lockfile (minio, postgresql, nats)
+├── values.yaml                      # Base default values and component toggle flags
+├── values-local.yaml                # Local Kind overrides (storage/compute nodeSelectors, single-node MinIO)
+├── values-prod.yaml                 # Production overrides (multi-node distributed MinIO, HA replicas, larger PVCs)
+├── secrets.example.yaml             # Example SOPS-compatible secrets file
+├── files/
+│   └── migrations/
+│       └── 001_initial_schema.sql   # PostgreSQL metadata registry schema & pgvector HNSW/tsvector indexes
 ├── templates/
-│   ├── _helpers.tpl            # Standard labels, naming helpers, and selector definitions
-│   ├── namespace.yaml          # durag namespace and ResourceQuota definitions
-│   ├── secrets.yaml            # K8s Secret references / integration with secret provider
-│   ├── configmap.yaml          # Shared cluster configuration and environment variables
-│   ├── ingestion-deployment.yaml # Ingestion Service Deployment & HPA
-│   ├── ingestion-service.yaml    # Ingestion ClusterIP Service
-│   ├── consumer-deployment.yaml  # Event Consumer Worker Deployment
-│   ├── polling-worker.yaml     # Polling Worker (configurable as CronJob or Deployment)
-│   ├── query-deployment.yaml   # Query Service Deployment & HPA
-│   ├── query-service.yaml      # Query Service ClusterIP
-│   ├── ui-deployment.yaml      # Web UI Deployment
-│   ├── ui-service.yaml         # Web UI Service
-│   ├── ingress.yaml            # Ingress controller routing (Web UI & Ingestion API)
-│   ├── embedding-deployment.yaml # Optional dedicated embedding model Deployment
-│   ├── backup-cronjobs.yaml    # Scheduled MinIO mirror and PostgreSQL pg_dump CronJobs
-│   ├── reconciliation-cronjob.yaml # Bucket ↔ registry consistency checker CronJob
-│   ├── networkpolicies.yaml    # Pod-to-pod network isolation rules
-│   └── servicemonitors.yaml    # Prometheus Operator ServiceMonitors & alerts
+│   ├── _helpers.tpl                 # Standard labels, naming helpers, and secret resolution helpers
+│   ├── serviceaccount.yaml          # Dedicated durag ServiceAccount
+│   ├── resourcequota.yaml           # Namespace ResourceQuota definitions
+│   ├── limitrange.yaml              # Namespace container LimitRange defaults
+│   ├── secrets.yaml                 # Helm-managed SOPS-compatible Secret (durag-secrets)
+│   ├── configmap.yaml               # Shared cluster configuration (MinIO, PostgreSQL, NATS)
+│   ├── db-migrations-configmap.yaml # Bundles files/migrations/*.sql for the migration Job
+│   ├── db-migrate-job.yaml          # Helm hook (weight 0): idempotent PostgreSQL schema migrations
+│   ├── nats-init-job.yaml           # Helm hook (weight 1): durable NATS JetStream stream setup
+│   ├── minio-provision-job.yaml     # Helm hook (weight 2): bucket, versioning, IAM, and notifications
+│   ├── ingestion-deployment.yaml    # Ingestion Service FastAPI Deployment (Phase 2)
+│   ├── ingestion-service.yaml       # Ingestion ClusterIP Service (port 8000, Phase 2)
+│   ├── event-consumer-deployment.yaml # Idempotent NATS JetStream Event Consumer Deployment (Phase 2)
+│   ├── backup-pvc.yaml              # Backup PVC + one-time WaitForFirstConsumer init Job (Phase 1)
+│   ├── backup-cronjobs.yaml         # Daily PostgreSQL pg_dump & MinIO mc mirror CronJobs (Phase 1)
+│   ├── tests/
+│   │   ├── test-pgvector.yaml       # Helm test: pgvector HNSW + tsvector hybrid query verification
+│   │   └── test-ingestion-e2e.yaml  # Helm test: durag import -> MinIO -> NATS -> consumer -> PG E2E
+│   └── ... (Phase 4–8 templates: embedding, polling-worker, query, ui, ingress, networkpolicies, servicemonitors)
 ```
 
 ### Dependency management (`Chart.yaml`)
 
-Third-party backing services are managed as Helm subcharts/dependencies in `Chart.yaml`:
-- **MinIO:** `minio/minio` (object storage with PVCs and bucket notification config)
-- **PostgreSQL / pgvector:** `bitnami/postgresql` or CloudNativePG operator (metadata DB with pgvector extension)
-- **Event Queue:** `bitnami/redis` (Redis Streams) or `nats/nats` (JetStream)
-- **Ollama (Local LLM / Embeddings):** `ollama/ollama` (optional local inference engine with PVC model cache)
-- **Monitoring (optional dev profile):** `prometheus-community/kube-prometheus-stack`
+Third-party backing services are managed as Helm subcharts/dependencies in `Chart.yaml` and locked in `Chart.lock`:
+- **MinIO (`5.4.0`):** `https://charts.min.io/` (`minio`, configured with `pgsty/silo` & `pgsty/mc` drop-in images, PVCs, and NATS JetStream bucket notifications)
+- **PostgreSQL / pgvector (`18.12.32`):** `https://charts.bitnami.com/bitnami` (`postgresql`, PostgreSQL 18 with portable `pgvector 0.8.7` overlay and PVC storage)
+- **Event Queue (`2.15.3`):** `https://nats-io.github.io/k8s/helm/charts/` (`nats`, JetStream enabled with file-backed PVC)
+- **Ollama (Phase 6, planned):** `ollama/ollama` (optional local inference engine with PVC model cache)
+- **Monitoring (Phase 8, planned):** `prometheus-community/kube-prometheus-stack`
 
 ### Packaging & deployment commands
 
 ```bash
-# Update and download subchart dependencies
-helm dependency update ./charts/durag
+# Add chart repositories and download locked subchart dependencies
+helm repo add minio https://charts.min.io/ --force-update
+helm repo add bitnami https://charts.bitnami.com/bitnami --force-update
+helm repo add nats https://nats-io.github.io/k8s/helm/charts/ --force-update
+helm dependency build ./charts/durag
 
-# Lint chart syntax and template validity
+# Lint chart syntax and template validity across all profiles
+helm lint ./charts/durag
 helm lint ./charts/durag -f ./charts/durag/values-local.yaml
+helm lint ./charts/durag -f ./charts/durag/values-prod.yaml
 
 # Dry-run template generation
 helm template durag ./charts/durag -f ./charts/durag/values-local.yaml --debug
@@ -290,10 +299,15 @@ helm template durag ./charts/durag -f ./charts/durag/values-local.yaml --debug
 helm upgrade --install durag ./charts/durag \
   --namespace durag \
   --create-namespace \
-  -f ./charts/durag/values-local.yaml
+  -f ./charts/durag/values-local.yaml \
+  --wait
 
-# Package for distribution / artifact registry
+# Run live Helm verification tests (pgvector + E2E ingestion)
+helm test durag -n durag --logs
+
+# Package locally or install published OCI release (GHCR)
 helm package ./charts/durag --destination ./dist/
+helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.3.0 -n durag -f ./charts/durag/values-local.yaml
 ```
 
 ---

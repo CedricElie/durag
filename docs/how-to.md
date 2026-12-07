@@ -173,9 +173,10 @@ Before staging or committing code, run the local validation runner:
 [*] Running Python unit tests... PASSED
 [*] Running Helm lint (base values)... PASSED
 [*] Running Helm lint (local values)... PASSED
+[*] Running Helm lint (prod values)... PASSED
 [*] Testing Helm template rendering... PASSED
 ==========================================================
-    All Tier-1 checks passed successfully in 0s!         
+    All Tier-1 checks passed successfully in 2s!         
     Safe to commit and push.                              
 ==========================================================
 ```
@@ -216,41 +217,53 @@ durag --version
 
 *Expected output:*
 ```text
-durag 0.1.0
+durag 0.3.0
 ```
 
 ### 4.2 Build the Multi-Stage Docker Image
 Build the container image using the project's production `Dockerfile`:
 
 ```bash
-docker build -t localhost:5001/durag:0.1.0 .
+docker build -t localhost:5001/durag:0.3.0 .
 ```
 
 ### 4.3 Push Image to Local Registry
 Push the built image to the local `kind-registry`:
 
 ```bash
-docker push localhost:5001/durag:0.1.0
+docker push localhost:5001/durag:0.3.0
 ```
 
 *Expected output:*
 ```text
 The push refers to repository [localhost:5001/durag]
 ...
-0.1.0: digest: sha256:... size: 856
+0.3.0: digest: sha256:... size: 856
 ```
 
 ---
 
 ## Step 5: Deploy durag with Helm
 
-The infrastructure and application components are packaged as a primary Helm chart under `charts/durag`.
+The infrastructure and application components are packaged as a primary Helm chart under `charts/durag` (and published per SemVer tag to GitHub Releases and `oci://ghcr.io/cedricelie/charts/durag`).
 
-### 5.1 Lint the Helm Chart
-Ensure chart syntax, values, and templates are error-free:
+### 5.0 Fetch Helm Subchart Dependencies
+Add the required chart repositories and build the locked subcharts (`minio`, `postgresql`, `nats`):
 
 ```bash
+helm repo add minio https://charts.min.io/ --force-update
+helm repo add bitnami https://charts.bitnami.com/bitnami --force-update
+helm repo add nats https://nats-io.github.io/k8s/helm/charts/ --force-update
+helm dependency build ./charts/durag
+```
+
+### 5.1 Lint the Helm Chart
+Ensure chart syntax, values, and templates are error-free across all profiles:
+
+```bash
+helm lint ./charts/durag
 helm lint ./charts/durag -f ./charts/durag/values-local.yaml
+helm lint ./charts/durag -f ./charts/durag/values-prod.yaml
 ```
 
 *Expected output:*
@@ -267,14 +280,32 @@ helm template durag ./charts/durag -f ./charts/durag/values-local.yaml
 ```
 
 ### 5.3 Install or Upgrade the Release
-Deploy the chart to the `durag` namespace:
+Deploy the chart to the `durag` namespace (automatically provisions MinIO, PostgreSQL/`pgvector`, NATS JetStream, schema migrations, bucket/IAM/notification hooks, Ingestion Service, Event Consumer Worker, and daily backup CronJobs):
 
 ```bash
 helm upgrade --install durag ./charts/durag \
   --namespace durag \
   --create-namespace \
-  -f ./charts/durag/values-local.yaml
+  -f ./charts/durag/values-local.yaml \
+  --wait \
+  --timeout 5m
 ```
+
+Or deploy directly from the published GHCR OCI chart:
+
+```bash
+helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
+  --version 0.3.0 \
+  --namespace durag \
+  --create-namespace \
+  -f ./charts/durag/values-local.yaml \
+  --wait
+```
+
+> **Windows Operators (PowerShell):** Run the all-in-one script from the repo root to bootstrap Kind, build/push the local image, build Helm dependencies, deploy, and verify:
+> ```powershell
+> .\scripts\deploy-kind.ps1 -BuildImage
+> ```
 
 *Expected output:*
 ```text
@@ -367,53 +398,63 @@ kubectl get secret durag-secrets -n durag
 helm list -n durag
 ```
 
-### 6.2 Inspect Created Namespace Resources
-Check the deployed ServiceAccount, ConfigMap, ResourceQuota, and LimitRange:
+### 6.2 Inspect Deployed Workloads, Storage, and Quotas
+Verify pods across the `compute` (`durag-ingestion`, `durag-event-consumer`) and `storage` (`durag-minio`, `durag-postgresql-0`, `durag-nats-0`) worker nodes, bound PVCs, daily backup CronJobs, and namespace quotas:
 
 ```bash
-kubectl get configmap,serviceaccount,resourcequota,limitrange -n durag
+kubectl get pods,pvc,svc,cronjob,resourcequota -n durag -o wide
+```
+
+*Expected output (abbreviated):*
+```text
+NAME                                   READY   STATUS    NODE
+pod/durag-event-consumer-...           1/1     Running   durag-local-worker
+pod/durag-ingestion-...                1/1     Running   durag-local-worker
+pod/durag-minio-...                    1/1     Running   durag-local-worker2
+pod/durag-nats-0                       2/2     Running   durag-local-worker2
+pod/durag-postgresql-0                 1/1     Running   durag-local-worker2
+
+NAME                                               STATUS   CAPACITY
+persistentvolumeclaim/data-durag-postgresql-0      Bound    5Gi
+persistentvolumeclaim/durag-backups                Bound    10Gi
+persistentvolumeclaim/durag-minio                  Bound    10Gi
+persistentvolumeclaim/durag-nats-js-durag-nats-0   Bound    2Gi
+
+NAME                                  SCHEDULE
+cronjob.batch/durag-backup-minio      30 2 * * *
+cronjob.batch/durag-backup-postgres   0 2 * * *
+```
+
+### 6.3 Run the Built-In Helm Verification Test Suite
+Run the chart's automated in-cluster test pods (`durag-test-pgvector` and `durag-test-ingestion-e2e`) to verify `pgvector` HNSW indexing, `durag import`, deduplication, spoofed-file rejection, and the full MinIO → NATS JetStream → Event Consumer → PostgreSQL flow:
+
+```bash
+helm test durag -n durag --logs
 ```
 
 *Expected output:*
 ```text
-NAME                     DATA   AGE
-configmap/durag-config   5      1m
-
-NAME                     AGE
-serviceaccount/durag     1m
-
-NAME                        REQUEST                                                 LIMIT
-resourcequota/durag-quota   pods: 0/30, requests.cpu: 0/4, requests.memory: 0/8Gi   limits.cpu: 0/8, limits.memory: 0/16Gi
-
-NAME                      CREATED AT
-limitrange/durag-limits   2026-11-01T...
+TEST SUITE:     durag-test-ingestion-e2e
+Phase:          Succeeded
+TEST SUITE:     durag-test-pgvector
+Phase:          Succeeded
 ```
 
-### 6.3 Test Running a Container from the Local Registry
-Verify that Kubernetes nodes can pull and run the `localhost:5001/durag:0.1.0` image:
+### 6.4 Import a Document via CLI
+Forward the Ingestion Service port locally and import a PDF, DOCX, or XLSX file:
 
 ```bash
-kubectl run durag-smoke-test \
-  --image=localhost:5001/durag:0.1.0 \
-  --restart=Never \
-  -n durag \
-  --command -- durag info
+# Terminal 1: expose Ingestion API locally
+kubectl port-forward -n durag svc/durag-ingestion 8000:8000
+
+# Terminal 2: import document(s) via CLI
+durag import report.pdf --tags ops,incident
 ```
 
-Check the pod execution logs:
+Inspect the Event Consumer Worker logs to confirm the MinIO event was picked up and processed:
+
 ```bash
-kubectl logs durag-smoke-test -n durag
-```
-
-*Expected output:*
-```text
-durag version: 0.1.0
-Status: Phase 0 bootstrap initialized
-```
-
-Clean up the test pod:
-```bash
-kubectl delete pod durag-smoke-test -n durag
+kubectl logs -n durag -l app.kubernetes.io/component=event-consumer --tail=20
 ```
 
 ---
@@ -486,6 +527,9 @@ helm lint ./charts/durag
 
 # Lint local development values
 helm lint ./charts/durag -f ./charts/durag/values-local.yaml
+
+# Lint production multi-node values
+helm lint ./charts/durag -f ./charts/durag/values-prod.yaml
 ```
 
 *Expected output:* `1 chart(s) linted, 0 chart(s) failed`.
@@ -524,11 +568,13 @@ Apply the chart upgrade to your local `kind` cluster and verify that resources d
 # Apply upgrade
 helm upgrade durag ./charts/durag \
   --namespace durag \
-  -f ./charts/durag/values-local.yaml
+  -f ./charts/durag/values-local.yaml \
+  --wait
 
-# Verify release revision and resources
+# Verify release revision, resources, and live Helm tests
 helm status durag -n durag
-kubectl get all,configmap,resourcequota,limitrange -n durag
+kubectl get pods,pvc,svc,cronjob,resourcequota -n durag
+helm test durag -n durag --logs
 ```
 
 Ensure no pods enter `CrashLoopBackOff`, `ImagePullBackOff`, or `OOMKilled`.
