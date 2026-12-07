@@ -1,0 +1,20 @@
+{{- if .Values.embedding.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "durag.fullname" . }}-embedding
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: embedding
+spec:
+  type: {{ .Values.embedding.service.type | default "ClusterIP" }}
+  ports:
+    - name: http
+      port: {{ .Values.embedding.service.port | default 8002 }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "durag.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: embedding
+{{- end }}

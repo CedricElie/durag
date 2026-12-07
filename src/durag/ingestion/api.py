@@ -1,12 +1,19 @@
 """FastAPI Ingestion Service HTTP API (WBS 2.1-2.4, 2.8, 2.10)."""
 
 from dataclasses import asdict
+from datetime import datetime
 from typing import Any, List, Optional, Tuple
 
 from durag.config import DuragSettings
+from durag.embedding.provider import EmbeddingProvider, build_embedding_provider
 from durag.ingestion.service import IngestionService
+from durag.retrieval.hybrid import HybridRetriever
 from durag.storage.minio_client import MinIOObjectStore
-from durag.storage.postgres_repo import MetadataRepository, PostgresMetadataRepository
+from durag.storage.postgres_repo import (
+    MetadataRepository,
+    PostgresMetadataRepository,
+    SearchFilters,
+)
 from durag.version import __version__
 
 
@@ -45,17 +52,30 @@ def create_app(
     *,
     service: Optional[IngestionService] = None,
     repo: Optional[MetadataRepository] = None,
+    embedding_provider: Optional[EmbeddingProvider] = None,
     settings: Optional[DuragSettings] = None,
 ) -> Any:
-    """Create the FastAPI application for the durag Ingestion Service."""
+    """Create the FastAPI application for the durag Ingestion & Search Service."""
     from fastapi import FastAPI, File, Form, HTTPException, UploadFile
     from fastapi.responses import JSONResponse
+    from pydantic import BaseModel
 
     cfg = settings or DuragSettings.from_env()
     if service is None or repo is None:
         default_service, default_repo = build_default_service(cfg)
         service = service or default_service
         repo = repo or default_repo
+    embedder = embedding_provider or build_embedding_provider(cfg)
+    retriever = HybridRetriever(repo=repo, embedding_provider=embedder)
+
+    class SearchRequest(BaseModel):
+        query: str
+        top_k: int = 10
+        document_types: Optional[List[str]] = None
+        source_types: Optional[List[str]] = None
+        tags: Optional[List[str]] = None
+        date_from: Optional[datetime] = None
+        date_to: Optional[datetime] = None
 
     app = FastAPI(
         title="durag Ingestion Service",
@@ -127,6 +147,25 @@ def create_app(
             "status": doc.status,
             "chunk_count": len(chunks),
             "chunks": [asdict(c) for c in chunks],
+        }
+
+    @app.post("/api/v1/search")
+    def hybrid_search(req: SearchRequest) -> dict:
+        if not req.query.strip():
+            raise HTTPException(status_code=400, detail="Query must not be empty.")
+        filters = SearchFilters(
+            document_types=req.document_types,
+            source_types=req.source_types,
+            tags=req.tags,
+            date_from=req.date_from,
+            date_to=req.date_to,
+        )
+        hits = retriever.search(req.query, top_k=req.top_k, filters=filters)
+        return {
+            "query": req.query,
+            "embedding_model": embedder.model_name,
+            "count": len(hits),
+            "hits": [h.to_dict() for h in hits],
         }
 
     return app

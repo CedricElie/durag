@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import unquote_plus
 
 from durag.config import DuragSettings
+from durag.embedding.provider import EmbeddingProvider, build_embedding_provider
 from durag.parsing.base import ParserRegistry, build_default_registry
 from durag.parsing.chunker import (
     DEFAULT_MAX_CHUNK_CHARS,
@@ -24,6 +25,7 @@ from durag.parsing.quality import (
     DEFAULT_MIN_TEXT_LENGTH,
     evaluate_extraction_quality,
 )
+from durag.retrieval.reindex import attach_embeddings
 from durag.storage.minio_client import MinIOObjectStore, ObjectStore
 from durag.storage.postgres_repo import MetadataRepository, PostgresMetadataRepository
 
@@ -134,7 +136,7 @@ def parse_minio_event_payload(raw_payload: bytes | str) -> list[ParsedMinIOEvent
 
 
 class MinIOEventProcessor:
-    """Idempotent processor for MinIO ObjectCreated / ObjectRemoved events (WBS 2.7, 3.8)."""
+    """Idempotent processor for MinIO ObjectCreated / ObjectRemoved events (WBS 2.7, 3.8, 4.7)."""
 
     def __init__(
         self,
@@ -142,6 +144,7 @@ class MinIOEventProcessor:
         object_store: ObjectStore,
         *,
         parser_registry: ParserRegistry | None = None,
+        embedding_provider: EmbeddingProvider | None = None,
         max_chunk_chars: int = DEFAULT_MAX_CHUNK_CHARS,
         overlap_chars: int = DEFAULT_OVERLAP_CHARS,
         min_text_length: int = DEFAULT_MIN_TEXT_LENGTH,
@@ -150,6 +153,7 @@ class MinIOEventProcessor:
         self._repo = repo
         self._object_store = object_store
         self._parser_registry = parser_registry or build_default_registry()
+        self._embedding_provider = embedding_provider
         self._max_chunk_chars = max_chunk_chars
         self._overlap_chars = overlap_chars
         self._min_text_length = min_text_length
@@ -297,10 +301,15 @@ class MinIOEventProcessor:
             max_chunk_chars=self._max_chunk_chars,
             overlap_chars=self._overlap_chars,
         )
+        final_status = "parsed"
+        if self._embedding_provider is not None:
+            chunks = attach_embeddings(chunks, self._embedding_provider)
+            final_status = "indexed"
+
         stored_count = self._repo.replace_document_chunks(existing_doc.id, chunks)
         self._repo.update_document_status_by_key(
             event.object_key,
-            "parsed",
+            final_status,
             object_version=object_version,
             status_reason=None,
         )
@@ -311,7 +320,7 @@ class MinIOEventProcessor:
             object_key=event.object_key,
             outcome="processed",
             detail=(
-                f"Document '{existing_doc.id}' parsed with {parsed.parser_name} "
+                f"Document '{existing_doc.id}' {final_status} with {parsed.parser_name} "
                 f"into {stored_count} chunk(s)."
             ),
         )
@@ -360,10 +369,12 @@ async def run_worker_forever(settings: DuragSettings | None = None) -> None:
         secret_key=cfg.minio_secret_key,
         secure=cfg.minio_secure,
     )
+    embedder = build_embedding_provider(cfg)
     processor = MinIOEventProcessor(
         repo=repo,
         object_store=store,
         parser_registry=build_default_registry(pdf_backend=cfg.pdf_parser_backend),
+        embedding_provider=embedder,
         max_chunk_chars=cfg.chunk_max_chars,
         overlap_chars=cfg.chunk_overlap_chars,
         min_text_length=cfg.min_extracted_chars,

@@ -145,6 +145,33 @@ consumer:
   nodeSelector:
     durag.io/node-type: "compute"
 
+# Phase 4.9 — Local ONNX Embedding Model Service on compute worker
+embedding:
+  enabled: true
+  replicaCount: 1
+  clientBackend: "http"
+  serverBackend: "fastembed"
+  model: "sentence-transformers/all-MiniLM-L6-v2"
+  dimension: 384
+  image:
+    repository: "localhost:5001/durag"
+    pullPolicy: "Always"
+    tag: ""
+  service:
+    type: "ClusterIP"
+    port: 8002
+  cache:
+    enabled: false
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1"
+      memory: "1Gi"
+  nodeSelector:
+    durag.io/node-type: "compute"
+
 # Phase 1.9 — Local backup PVC & CronJobs on dedicated Kind storage worker
 backups:
   enabled: true

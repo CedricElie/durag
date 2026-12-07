@@ -48,6 +48,13 @@ class DuragSettings:
     min_extracted_chars: int = 20
     min_extraction_confidence: float = 0.5
 
+    # Embeddings & hybrid retrieval (Phase 4)
+    embedding_backend: str = "http"  # "http" | "fastembed" | "ollama" | "hash"
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_dimension: int = 384
+    embedding_url: str = "http://localhost:8002"
+    embedding_cache_dir: str = "/tmp/fastembed-cache"
+
     @property
     def postgres_dsn(self) -> str:
         """Build a libpq-compatible connection string."""
@@ -100,5 +107,14 @@ class DuragSettings:
             min_extracted_chars=int(os.environ.get("DURAG_MIN_EXTRACTED_CHARS", "20")),
             min_extraction_confidence=float(
                 os.environ.get("DURAG_MIN_EXTRACTION_CONFIDENCE", "0.5")
+            ),
+            embedding_backend=os.environ.get("DURAG_EMBEDDING_BACKEND", "http"),
+            embedding_model=os.environ.get(
+                "DURAG_EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
+            ),
+            embedding_dimension=int(os.environ.get("DURAG_EMBEDDING_DIMENSION", "384")),
+            embedding_url=os.environ.get("DURAG_EMBEDDING_URL", "http://localhost:8002"),
+            embedding_cache_dir=os.environ.get(
+                "FASTEMBED_CACHE_PATH", "/tmp/fastembed-cache"
             ),
         )

@@ -2,7 +2,7 @@
 
 **durag** is a private, long-lived, knowledge base for operational documents. It collects supported PDF, Word, and Excel documents from email attachments and manual uploads, preserves their provenance, and makes them searchable for cited answers and summaries.
 
-> **Status:** In active development — **Phase 0** (Kind bootstrap, Helm scaffolding, CI/validation, SOPS), **Phase 1** (MinIO, PostgreSQL/`pgvector`, NATS JetStream, schema migrations, backups), **Phase 2** (core ingestion service, `durag import` CLI, idempotent NATS event consumer), and **Phase 3** (PDF/DOCX/XLSX parsers, pluggable Docling adapter, extraction quality gate, structure-aware chunking & chunk persistence) are complete. Next up: **Phase 4** (search index and hybrid retrieval). Do not commit plaintext credentials or private documents to this repository.
+> **Status:** In active development — **Phase 0** (Kind bootstrap, Helm scaffolding, CI/validation, SOPS), **Phase 1** (MinIO, PostgreSQL/`pgvector`, NATS JetStream, schema migrations, backups), **Phase 2** (core ingestion service, `durag import` CLI, idempotent NATS event consumer), **Phase 3** (PDF/DOCX/XLSX parsers, pluggable Docling adapter, quality gate, structure-aware chunking), and **Phase 4** (pinned `all-MiniLM-L6-v2` ONNX embedding service, `pgvector` + `tsvector` RRF hybrid search, metadata filters, and `durag reindex`) are complete. Next up: **Phase 5** (email polling worker) or **Phase 6** (RAG query layer & answer generation). Do not commit plaintext credentials or private documents to this repository.
 
 ## What it should do
 
@@ -21,9 +21,10 @@
 | Language | Python (3.9+ / 3.11 runtime) |
 | Object store | MinIO (S3-compatible, Helm subchart, single & multi-node) |
 | Metadata DB | PostgreSQL 18 (Helm subchart with automated schema migrations) |
-| Search index | `pgvector` (HNSW cosine index) + PostgreSQL `tsvector` GIN index |
+| Search index | `pgvector` (HNSW cosine) + PostgreSQL `tsvector` GIN with RRF hybrid retrieval & metadata filters |
+| Embeddings | `sentence-transformers/all-MiniLM-L6-v2` (384-dim ONNX via `fastembed`, Helm-deployed `durag-embedding` service) |
 | Event queue | NATS JetStream (file-backed PVC, Helm subchart) |
-| Ingestion API & CLI | FastAPI + Uvicorn + Click (`durag import`, `durag serve-ingestion`, `durag run-consumer`) |
+| Ingestion, Search & CLI | FastAPI + Uvicorn + Click (`durag import`, `durag search`, `durag reindex`, `durag serve-ingestion`, `durag serve-embedding`, `durag run-consumer`) |
 | Email ingestion | `google-api-python-client` (Gmail), `msal` + `requests` (Microsoft Graph), `imaplib` (generic IMAP) |
 | Parsing | Native local (`pdfplumber`/`pypdf`, `python-docx`, `openpyxl`) + pluggable `Docling` PDF adapter ([evaluation](docs/parser-evaluation.md)) |
 | LLM | Ollama (local default) / OpenAI API (optional) |
@@ -78,17 +79,17 @@ helm dependency build ./charts/durag
 ./scripts/validate.sh
 
 # 4. Build and push the durag container image to the local Kind registry
-docker build -t localhost:5001/durag:0.4.0 .
-docker push localhost:5001/durag:0.4.0
+docker build -t localhost:5001/durag:0.5.0 .
+docker push localhost:5001/durag:0.5.0
 
-# 5. Deploy durag (MinIO, PostgreSQL/pgvector, NATS, Ingestion API, Event Consumer, Backups)
+# 5. Deploy durag (MinIO, PostgreSQL/pgvector, NATS, Embedding Service, Ingestion/Search API, Event Consumer, Backups)
 helm upgrade --install durag ./charts/durag \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \
   --wait
 
-# 6. Run live in-cluster Helm verification tests (pgvector HNSW + E2E ingestion pipeline)
+# 6. Run live in-cluster Helm verification tests (pgvector HNSW, ingestion/parsing E2E, hybrid search & reindex E2E)
 helm test durag -n durag --logs
 ```
 
@@ -106,15 +107,21 @@ Run the end-to-end Kind deployment script from the repository root (compatible w
 .\scripts\deploy-kind.ps1 -SkipBootstrap -DryRun
 ```
 
-### Importing documents via CLI
+### Importing, searching, and reindexing via CLI
 
 ```bash
-# Forward the Ingestion Service port locally
+# Forward the Ingestion & Search API port locally
 kubectl port-forward -n durag svc/durag-ingestion 8000:8000
 
 # Import one or more PDF, DOCX, or XLSX files with optional tags
 durag import report.pdf metrics.xlsx --tags ops,incident
-durag import report.pdf --json
+
+# Run hybrid semantic + keyword search with optional metadata filters
+durag search "why did checkout pods enter OOMKilled?" --top-k 5 --tag incident
+durag search "ERR_PG_POOL_EXHAUSTED" --type docx --json
+
+# Rebuild all chunks and vector embeddings from archived MinIO originals
+durag reindex --json
 ```
 
 ### Installing from the published OCI Helm chart
@@ -123,7 +130,7 @@ Each SemVer tag (`vX.Y.Z`) automatically publishes a packaged chart to GitHub Re
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 0.4.0 \
+  --version 0.5.0 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \

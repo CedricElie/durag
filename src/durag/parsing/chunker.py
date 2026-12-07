@@ -23,6 +23,8 @@ class DocumentChunk:
     section_heading: str | None = None
     parser_version: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    embedding: list[float] | None = None
+    embedding_model: str | None = None
 
 
 def _split_long_text(text: str, max_chars: int, overlap_chars: int) -> list[str]:

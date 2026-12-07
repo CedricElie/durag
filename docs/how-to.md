@@ -217,28 +217,28 @@ durag --version
 
 *Expected output:*
 ```text
-durag 0.4.0
+durag 0.5.0
 ```
 
 ### 4.2 Build the Multi-Stage Docker Image
 Build the container image using the project's production `Dockerfile`:
 
 ```bash
-docker build -t localhost:5001/durag:0.4.0 .
+docker build -t localhost:5001/durag:0.5.0 .
 ```
 
 ### 4.3 Push Image to Local Registry
 Push the built image to the local `kind-registry`:
 
 ```bash
-docker push localhost:5001/durag:0.4.0
+docker push localhost:5001/durag:0.5.0
 ```
 
 *Expected output:*
 ```text
 The push refers to repository [localhost:5001/durag]
 ...
-0.4.0: digest: sha256:... size: 856
+0.5.0: digest: sha256:... size: 856
 ```
 
 ---
@@ -295,7 +295,7 @@ Or deploy directly from the published GHCR OCI chart:
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 0.4.0 \
+  --version 0.5.0 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \
@@ -399,7 +399,7 @@ helm list -n durag
 ```
 
 ### 6.2 Inspect Deployed Workloads, Storage, and Quotas
-Verify pods across the `compute` (`durag-ingestion`, `durag-event-consumer`) and `storage` (`durag-minio`, `durag-postgresql-0`, `durag-nats-0`) worker nodes, bound PVCs, daily backup CronJobs, and namespace quotas:
+Verify pods across the `compute` (`durag-embedding`, `durag-ingestion`, `durag-event-consumer`) and `storage` (`durag-minio`, `durag-postgresql-0`, `durag-nats-0`) worker nodes, bound PVCs, daily backup CronJobs, and namespace quotas:
 
 ```bash
 kubectl get pods,pvc,svc,cronjob,resourcequota -n durag -o wide
@@ -408,6 +408,7 @@ kubectl get pods,pvc,svc,cronjob,resourcequota -n durag -o wide
 *Expected output (abbreviated):*
 ```text
 NAME                                   READY   STATUS    NODE
+pod/durag-embedding-...                1/1     Running   durag-local-worker
 pod/durag-event-consumer-...           1/1     Running   durag-local-worker
 pod/durag-ingestion-...                1/1     Running   durag-local-worker
 pod/durag-minio-...                    1/1     Running   durag-local-worker2
@@ -426,7 +427,7 @@ cronjob.batch/durag-backup-postgres   0 2 * * *
 ```
 
 ### 6.3 Run the Built-In Helm Verification Test Suite
-Run the chart's automated in-cluster test pods (`durag-test-pgvector` and `durag-test-ingestion-e2e`) to verify `pgvector` HNSW indexing, `durag import`, deduplication, spoofed-file rejection, and the full MinIO → NATS JetStream → Event Consumer → PostgreSQL flow:
+Run the chart's automated in-cluster test pods (`durag-test-pgvector`, `durag-test-ingestion-e2e`, and `durag-test-hybrid-search-e2e`) to verify `pgvector` HNSW indexing, `durag import`, parsing/quality gating, ONNX embeddings, hybrid search with filters, and `durag reindex`:
 
 ```bash
 helm test durag -n durag --logs
@@ -434,24 +435,27 @@ helm test durag -n durag --logs
 
 *Expected output:*
 ```text
+TEST SUITE:     durag-test-hybrid-search-e2e
+Phase:          Succeeded
 TEST SUITE:     durag-test-ingestion-e2e
 Phase:          Succeeded
 TEST SUITE:     durag-test-pgvector
 Phase:          Succeeded
 ```
 
-### 6.4 Import a Document via CLI
-Forward the Ingestion Service port locally and import a PDF, DOCX, or XLSX file:
+### 6.4 Import, Search, and Reindex Documents via CLI
+Forward the Ingestion & Search API port locally and test importing and hybrid searching:
 
 ```bash
-# Terminal 1: expose Ingestion API locally
+# Terminal 1: expose Ingestion & Search API locally
 kubectl port-forward -n durag svc/durag-ingestion 8000:8000
 
-# Terminal 2: import document(s) via CLI
+# Terminal 2: import document(s) and run hybrid search via CLI
 durag import report.pdf --tags ops,incident
+durag search "root cause incident report" --top-k 5 --tag incident
 ```
 
-Inspect the Event Consumer Worker logs to confirm the MinIO event was picked up, parsed, quality-gated, and chunked, or inspect stored chunks via the API:
+Inspect the Event Consumer Worker logs to confirm the MinIO event was parsed, embedded, and indexed, or inspect stored chunks via the API:
 
 ```bash
 kubectl logs -n durag -l app.kubernetes.io/component=event-consumer --tail=20

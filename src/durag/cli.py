@@ -149,7 +149,7 @@ def build_cli() -> Any:
     def info() -> None:
         """Display environment and version information."""
         click.echo(f"durag version: {__version__}")
-        click.echo("Status: Phase 3 document parsing & chunking ready")
+        click.echo("Status: Phase 4 hybrid search & embedding index ready")
 
     @cli.command(name="import")
     @click.argument("files", nargs=-1, required=True, type=click.Path(path_type=Path))
@@ -235,13 +235,162 @@ def build_cli() -> Any:
     @click.option("--host", default="0.0.0.0", show_default=True)
     @click.option("--port", default=8000, type=int, show_default=True)
     def serve_ingestion(host: str, port: int) -> None:
-        """Run the durag Ingestion Service HTTP API."""
+        """Run the durag Ingestion & Search HTTP API."""
         import uvicorn
 
         from durag.ingestion.api import create_app
 
         app = create_app()
         uvicorn.run(app, host=host, port=port)
+
+    @cli.command(name="serve-embedding")
+    @click.option("--host", default="0.0.0.0", show_default=True)
+    @click.option("--port", default=8002, type=int, show_default=True)
+    def serve_embedding(host: str, port: int) -> None:
+        """Run the durag ONNX Embedding Model HTTP Service."""
+        import uvicorn
+
+        from durag.embedding.api import create_embedding_app
+
+        app = create_embedding_app()
+        uvicorn.run(app, host=host, port=port)
+
+    @cli.command(name="search")
+    @click.argument("query")
+    @click.option("--top-k", default=5, show_default=True, type=int)
+    @click.option("--type", "doc_types", multiple=True, help="Filter by document type (pdf, docx, xlsx).")
+    @click.option("--source", "source_types", multiple=True, help="Filter by source type (cli_import, manual_upload, gmail, ...).")
+    @click.option("--tag", "tags", multiple=True, help="Filter by tag (repeatable or comma-separated).")
+    @click.option("--api-url", default=None, help="Search API base URL.")
+    @click.option("--direct", is_flag=True, default=False, help="Query PostgreSQL + embedding provider directly.")
+    @click.option("--json", "as_json", is_flag=True, default=False, help="Output JSON search hits.")
+    def search_cmd(
+        query: str,
+        top_k: int,
+        doc_types: tuple[str, ...],
+        source_types: tuple[str, ...],
+        tags: tuple[str, ...],
+        api_url: str | None,
+        direct: bool,
+        as_json: bool,
+    ) -> None:
+        """Run hybrid semantic + keyword search across indexed documents."""
+        settings = DuragSettings.from_env()
+        parsed_tags = parse_tags(tags)
+        payload: dict[str, Any] = {
+            "query": query,
+            "top_k": top_k,
+            "document_types": list(doc_types) or None,
+            "source_types": list(source_types) or None,
+            "tags": parsed_tags or None,
+        }
+
+        if direct:
+            from durag.embedding.provider import build_embedding_provider
+            from durag.retrieval.hybrid import HybridRetriever
+            from durag.storage.postgres_repo import PostgresMetadataRepository, SearchFilters
+
+            repo = PostgresMetadataRepository(settings.postgres_dsn)
+            embedder = build_embedding_provider(settings)
+            retriever = HybridRetriever(repo=repo, embedding_provider=embedder)
+            hits = retriever.search(
+                query,
+                top_k=top_k,
+                filters=SearchFilters(
+                    document_types=payload["document_types"],
+                    source_types=payload["source_types"],
+                    tags=payload["tags"],
+                ),
+            )
+            result_data = {
+                "query": query,
+                "embedding_model": embedder.model_name,
+                "count": len(hits),
+                "hits": [h.to_dict() for h in hits],
+            }
+        else:
+            import httpx
+
+            target = f"{(api_url or settings.api_url).rstrip('/')}/api/v1/search"
+            with httpx.Client(timeout=60.0) as client:
+                resp = client.post(target, json=payload)
+                resp.raise_for_status()
+                result_data = resp.json()
+
+        if as_json:
+            click.echo(json.dumps(result_data, indent=2))
+            return
+
+        click.echo(
+            f"Found {result_data['count']} hit(s) for {query!r} "
+            f"(model={result_data.get('embedding_model', 'unknown')}):"
+        )
+        for idx, hit in enumerate(result_data["hits"], start=1):
+            loc = []
+            if hit.get("page_number"):
+                loc.append(f"p.{hit['page_number']}")
+            if hit.get("sheet_name"):
+                loc.append(f"sheet={hit['sheet_name']}")
+            if hit.get("section_heading"):
+                loc.append(f"sec={hit['section_heading']}")
+            loc_str = f" ({', '.join(loc)})" if loc else ""
+            snippet = (hit["content"] or "").replace("\n", " ")[:140]
+            click.echo(
+                f"  {idx}. [{hit['fused_score']:.4f}] {hit['original_filename']}{loc_str} -> {snippet}"
+            )
+
+    @cli.command(name="reindex")
+    @click.option("--document-id", "document_ids", multiple=True, help="Reindex specific document UUID(s).")
+    @click.option("--type", "doc_types", multiple=True, help="Reindex specific document type(s) (pdf, docx, xlsx).")
+    @click.option("--json", "as_json", is_flag=True, default=False, help="Output JSON summary.")
+    def reindex_cmd(
+        document_ids: tuple[str, ...],
+        doc_types: tuple[str, ...],
+        as_json: bool,
+    ) -> None:
+        """Rebuild chunks and vector embeddings from archived originals in MinIO."""
+        from durag.embedding.provider import build_embedding_provider
+        from durag.parsing.base import build_default_registry
+        from durag.retrieval.reindex import ReindexService
+        from durag.storage.minio_client import MinIOObjectStore
+        from durag.storage.postgres_repo import PostgresMetadataRepository
+
+        settings = DuragSettings.from_env()
+        repo = PostgresMetadataRepository(settings.postgres_dsn)
+        store = MinIOObjectStore(
+            endpoint=settings.minio_endpoint,
+            access_key=settings.minio_access_key,
+            secret_key=settings.minio_secret_key,
+            secure=settings.minio_secure,
+        )
+        embedder = build_embedding_provider(settings)
+        svc = ReindexService(
+            repo=repo,
+            object_store=store,
+            embedding_provider=embedder,
+            parser_registry=build_default_registry(pdf_backend=settings.pdf_parser_backend),
+            max_chunk_chars=settings.chunk_max_chars,
+            overlap_chars=settings.chunk_overlap_chars,
+            min_text_length=settings.min_extracted_chars,
+            min_confidence=settings.min_extraction_confidence,
+        )
+        summary = svc.reindex_all(
+            document_ids=list(document_ids) or None,
+            document_types=list(doc_types) or None,
+        )
+
+        if as_json:
+            click.echo(json.dumps(summary.to_dict(), indent=2))
+        else:
+            click.echo(
+                f"Reindex complete ({summary.embedding_model}): "
+                f"{summary.indexed}/{summary.total_documents} indexed, "
+                f"{summary.needs_review} needs_review, {summary.failed} failed, "
+                f"{summary.total_chunks} total chunk(s)."
+            )
+
+        if summary.failed > 0:
+            sys.exit(1)
 
     @cli.command(name="run-consumer")
     def run_consumer() -> None:

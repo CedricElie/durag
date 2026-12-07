@@ -89,24 +89,24 @@ Extract structured content from documents and partition into searchable chunks, 
 
 ---
 
-## Phase 4 — Search index and hybrid retrieval
+## Phase 4 — Search index and hybrid retrieval ✅ *(Completed — v0.5.0)*
 
 Build the searchable index that powers the read path, packaged and configured via Helm.
 
-| ID | Task | Deliverable | Depends on |
-|---|---|---|---|
-| 4.1 | Choose and pin embedding model (e.g., `sentence-transformers` or Ollama embeddings) | Model version recorded in config | 0.9 |
-| 4.2 | Implement embedding generation for chunks | Dense vectors produced per chunk | 4.1, 3.7 |
-| 4.3 | Store embeddings in pgvector (or Qdrant) with chunk metadata as payload | Vectors indexed and queryable | 4.2, 1.6 |
-| 4.4 | Implement BM25 / sparse keyword index (pg `tsvector` or Qdrant sparse vectors) | Keyword search working | 3.7, 1.4 or 1.6 |
-| 4.5 | Implement hybrid retrieval: combine dense + sparse scores | Fused ranked results from both indexes | 4.3, 4.4 |
-| 4.6 | Add metadata filters (date range, document type, source, project/tags) | Filtered queries return correct subsets | 4.5 |
-| 4.7 | Wire embedding + indexing into the event consumer (parse → chunk → embed → index) | Full write path operational | 4.3, 3.8 |
-| 4.8 | Implement index rebuild command (`durag reindex`) from archived originals | Full reindex completes without data loss | 4.7, 2.3 |
-| 4.9 | Package embedding model service into Helm chart (`templates/embedding-deployment.yaml` or Ollama subchart) | Embedding model deployed via Helm with GPU/CPU node affinity values | 4.1, 0.2, 0.6 |
-| 4.10 | Write retrieval quality tests: known queries → expected documents in top-k | Baseline recall/precision measured | 4.5 |
+| ID | Status | Task | Deliverable | Depends on |
+|---|---|---|---|---|
+| 4.1 | Done | Choose and pin embedding model (e.g., `sentence-transformers` or Ollama embeddings) | Pinned `sentence-transformers/all-MiniLM-L6-v2` (384-dim ONNX via `fastembed`) recorded in `config.py` and `values.yaml` | 0.9 |
+| 4.2 | Done | Implement embedding generation for chunks | Swappable `EmbeddingProvider` (`FastEmbedProvider`, `HttpEmbeddingProvider`, `OllamaEmbeddingProvider`, `HashEmbeddingProvider`) in `src/durag/embedding/provider.py` | 4.1, 3.7 |
+| 4.3 | Done | Store embeddings in pgvector (or Qdrant) with chunk metadata as payload | 384-dim vectors & `embedding_model` persisted in `document_chunks` with HNSW cosine index (`postgres_repo.py`) | 4.2, 1.6 |
+| 4.4 | Done | Implement BM25 / sparse keyword index (pg `tsvector` or Qdrant sparse vectors) | PostgreSQL `tsvector` GIN index + `websearch_to_tsquery` / `ts_rank_cd` keyword search (`search_sparse`) | 3.7, 1.4 or 1.6 |
+| 4.5 | Done | Implement hybrid retrieval: combine dense + sparse scores | Weighted Reciprocal Rank Fusion (`HybridRetriever`, `fuse_ranked_results`) in `src/durag/retrieval/hybrid.py` + `POST /api/v1/search` + `durag search` | 4.3, 4.4 |
+| 4.6 | Done | Add metadata filters (date range, document type, source, project/tags) | `SearchFilters` (`document_types`, `source_types`, `tags`, `date_from`, `date_to`) enforced across dense & sparse SQL queries | 4.5 |
+| 4.7 | Done | Wire embedding + indexing into the event consumer (parse → chunk → embed → index) | `consumer.py` embeds chunks via `durag-embedding` and transitions documents to `indexed` | 4.3, 3.8 |
+| 4.8 | Done | Implement index rebuild command (`durag reindex`) from archived originals | `src/durag/retrieval/reindex.py` + `durag reindex` rebuilding chunks & vectors from MinIO originals without data loss | 4.7, 2.3 |
+| 4.9 | Done | Package embedding model service into Helm chart (`templates/embedding-deployment.yaml` or Ollama subchart) | `embedding-deployment.yaml`, `embedding-service.yaml`, `embedding-cache-pvc.yaml` with CPU/GPU node affinity values | 4.1, 0.2, 0.6 |
+| 4.10 | Done | Write retrieval quality tests: known queries → expected documents in top-k | `tests/test_hybrid_retrieval.py` (Recall@1 = 100%, filter & reindex checks) + live K8s `templates/tests/test-hybrid-search-e2e.yaml` | 4.5 |
 
-**Exit criteria:** Imported documents are automatically embedded and indexed; hybrid search returns relevant passages for test queries in the Helm-deployed stack.
+**Exit criteria:** ✅ Imported documents are automatically embedded and indexed; hybrid search returns relevant passages for test queries in the Helm-deployed stack, and `durag reindex` rebuilds the index cleanly from MinIO originals.
 
 ---
 
@@ -261,14 +261,18 @@ charts/durag/
 │   ├── minio-provision-job.yaml     # Helm hook (weight 2): bucket, versioning, IAM, and notifications
 │   ├── ingestion-deployment.yaml    # Ingestion Service FastAPI Deployment (Phase 2)
 │   ├── ingestion-service.yaml       # Ingestion ClusterIP Service (port 8000, Phase 2)
-│   ├── event-consumer-deployment.yaml # Idempotent NATS JetStream Event Consumer & Parser Worker (Phases 2–3)
+│   ├── event-consumer-deployment.yaml # Idempotent NATS JetStream Event Consumer & Parser/Embedder Worker (Phases 2–4)
+│   ├── embedding-deployment.yaml    # Dedicated ONNX Embedding Model Deployment (Phase 4.9)
+│   ├── embedding-service.yaml       # Embedding ClusterIP Service (port 8002, Phase 4.9)
+│   ├── embedding-cache-pvc.yaml     # Optional PVC for ONNX embedding model cache (Phase 4.9)
 │   ├── parser-cache-pvc.yaml        # Optional PVC for Docling ML model cache (Phase 3.9)
 │   ├── backup-pvc.yaml              # Backup PVC + one-time WaitForFirstConsumer init Job (Phase 1)
 │   ├── backup-cronjobs.yaml         # Daily PostgreSQL pg_dump & MinIO mc mirror CronJobs (Phase 1)
 │   ├── tests/
 │   │   ├── test-pgvector.yaml       # Helm test: pgvector HNSW + tsvector hybrid query verification
-│   │   └── test-ingestion-e2e.yaml  # Helm test: durag import -> MinIO -> NATS -> consumer -> PG E2E
-│   └── ... (Phase 4–8 templates: embedding, polling-worker, query, ui, ingress, networkpolicies, servicemonitors)
+│   │   ├── test-ingestion-e2e.yaml  # Helm test: durag import -> MinIO -> NATS -> parse -> quality gate -> PG E2E
+│   │   └── test-hybrid-search-e2e.yaml # Helm test: ONNX embedding, semantic+keyword hybrid search, filters & reindex E2E
+│   └── ... (Phase 5–8 templates: polling-worker, query, ui, ingress, networkpolicies, servicemonitors)
 ```
 
 ### Dependency management (`Chart.yaml`)
@@ -309,7 +313,7 @@ helm test durag -n durag --logs
 
 # Package locally or install published OCI release (GHCR)
 helm package ./charts/durag --destination ./dist/
-helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.4.0 -n durag -f ./charts/durag/values-local.yaml
+helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.5.0 -n durag -f ./charts/durag/values-local.yaml
 ```
 
 ---

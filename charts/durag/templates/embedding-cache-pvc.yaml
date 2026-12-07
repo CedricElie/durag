@@ -1,0 +1,19 @@
+{{- if and .Values.embedding.enabled .Values.embedding.cache.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "durag.fullname" . }}-embedding-cache
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: embedding
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if .Values.embedding.cache.storageClassName }}
+  storageClassName: {{ .Values.embedding.cache.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.embedding.cache.size | default "2Gi" | quote }}
+{{- end }}

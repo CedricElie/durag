@@ -140,12 +140,37 @@ ingress:
           service: "ingestion"
   tls: []
 
+# Phase 4.1 & 4.9 — Dedicated ONNX Embedding Model Service (CPU or GPU affinity)
 embedding:
   enabled: false
+  replicaCount: 1
+  clientBackend: "http" # Backend used by worker & search API ("http" | "fastembed" | "ollama" | "hash")
+  serverBackend: "fastembed" # Backend run inside embedding Deployment ("fastembed" | "hash")
+  model: "sentence-transformers/all-MiniLM-L6-v2"
+  dimension: 384
+  url: "" # Auto-derived from <fullname>-embedding:<port> when empty
   image:
-    repository: "sentence-transformers/all-MiniLM-L6-v2"
-    tag: "latest"
-  resources: {}
+    repository: "durag/durag"
+    pullPolicy: "IfNotPresent"
+    tag: ""
+  service:
+    type: "ClusterIP"
+    port: 8002
+  cache:
+    enabled: false
+    size: "2Gi"
+    storageClassName: ""
+    mountPath: "/tmp/fastembed-cache"
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1"
+      memory: "1Gi"
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 
 nodeSelector: {}
 tolerations: []

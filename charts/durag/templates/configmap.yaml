@@ -21,3 +21,7 @@ data:
   DURAG_CHUNK_OVERLAP_CHARS: {{ .Values.parser.chunkOverlapChars | default 150 | quote }}
   DURAG_MIN_EXTRACTED_CHARS: {{ .Values.parser.minExtractedChars | default 20 | quote }}
   DURAG_MIN_EXTRACTION_CONFIDENCE: {{ .Values.parser.minExtractionConfidence | default "0.5" | quote }}
+  DURAG_EMBEDDING_BACKEND: {{ .Values.embedding.clientBackend | default "http" | quote }}
+  DURAG_EMBEDDING_MODEL: {{ .Values.embedding.model | default "sentence-transformers/all-MiniLM-L6-v2" | quote }}
+  DURAG_EMBEDDING_DIMENSION: {{ .Values.embedding.dimension | default 384 | quote }}
+  DURAG_EMBEDDING_URL: {{ .Values.embedding.url | default (printf "http://%s-embedding:%s" (include "durag.fullname" .) (.Values.embedding.service.port | default 8002 | toString)) | quote }}

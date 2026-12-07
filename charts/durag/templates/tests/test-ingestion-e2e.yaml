@@ -120,10 +120,10 @@ spec:
           assert res_bad.returncode == 1 and json.loads(res_bad.stdout)[0]["status"] == "rejected"
           print("[+] Spoofed PDF rejected at ingestion.")
 
-          # 6. Wait for Event Consumer Worker to parse, chunk, and store rows
-          print("[*] 4. Waiting for Event Consumer Worker to parse DOCX, XLSX, and flag empty PDF...")
-          docx_final = wait_for_status(docx_id, {"parsed"})
-          xlsx_final = wait_for_status(xlsx_id, {"parsed"})
+          # 6. Wait for Event Consumer Worker to parse, chunk, embed, and store rows
+          print("[*] 4. Waiting for Event Consumer Worker to parse/index DOCX, XLSX, and flag empty PDF...")
+          docx_final = wait_for_status(docx_id, {"parsed", "indexed"})
+          xlsx_final = wait_for_status(xlsx_id, {"parsed", "indexed"})
           pdf_final = wait_for_status(pdf_id, {"needs_review"})
           assert pdf_final["status_reason"], pdf_final
           print(f"[+] Empty PDF flagged needs_review: {pdf_final['status_reason']}")

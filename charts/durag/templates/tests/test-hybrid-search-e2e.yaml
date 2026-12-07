@@ -1,0 +1,206 @@
+{{- if and .Values.ingestion.enabled .Values.consumer.enabled .Values.embedding.enabled }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "durag.fullname" . }}-test-hybrid-search-e2e
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test-hybrid-search-e2e
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ include "durag.serviceAccountName" . }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+  containers:
+    - name: test-hybrid-search-e2e
+      image: "{{ .Values.ingestion.image.repository }}:{{ .Values.ingestion.image.tag | default .Chart.AppVersion }}"
+      imagePullPolicy: {{ .Values.ingestion.image.pullPolicy | default "IfNotPresent" }}
+      envFrom:
+        - configMapRef:
+            name: {{ include "durag.fullname" . }}-config
+      env:
+        - name: DURAG_API_URL
+          value: "http://{{ include "durag.fullname" . }}-ingestion:{{ .Values.ingestion.service.port | default 8000 }}"
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.postgresSecretName" . }}
+              key: password
+        {{- if and .Values.secrets.enabled .Values.secrets.minio.appAccessKey }}
+        - name: MINIO_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.fullname" . }}-secrets
+              key: MINIO_APP_ACCESS_KEY
+        - name: MINIO_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.fullname" . }}-secrets
+              key: MINIO_APP_SECRET_KEY
+        {{- else }}
+        - name: MINIO_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.minioSecretName" . }}
+              key: rootUser
+        - name: MINIO_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.minioSecretName" . }}
+              key: rootPassword
+        {{- end }}
+      command:
+        - /opt/venv/bin/python
+        - -c
+        - |
+          import json, os, subprocess, time, uuid
+          import docx, httpx, openpyxl, psycopg
+
+          api_url = os.environ["DURAG_API_URL"]
+          token = uuid.uuid4().hex[:10]
+          created_ids = []
+          created_keys = []
+
+          def wait_indexed(doc_id, timeout_s=45):
+              last = None
+              for _ in range(timeout_s):
+                  r = httpx.get(f"{api_url}/api/v1/documents/{doc_id}", timeout=10.0)
+                  r.raise_for_status()
+                  last = r.json()
+                  if last["status"] == "indexed":
+                      return last
+                  time.sleep(1)
+              raise AssertionError(f"Document {doc_id} did not reach indexed: {last}")
+
+          def import_file(path, tags):
+              res = subprocess.run(
+                  ["durag", "import", path, "--tags", tags, "--json"],
+                  capture_output=True, text=True, check=True,
+              )
+              item = json.loads(res.stdout)[0]
+              assert item["status"] == "accepted", item
+              created_ids.append(item["document_id"])
+              created_keys.append(item["object_key"])
+              return item["document_id"]
+
+          # 1. Build 3 distinct operational documents
+          inc_path = f"/tmp/checkout-outage-{token}.docx"
+          d1 = docx.Document()
+          d1.add_heading("Checkout Outage Postmortem", level=1)
+          d1.add_paragraph(
+              f"During the October release ({token}), the checkout microservice returned HTTP 503 errors "
+              "because worker pods ran out of memory and entered OOMKilled CrashLoopBackOff."
+          )
+          d1.save(inc_path)
+
+          pg_path = f"/tmp/postgres-failover-{token}.docx"
+          d2 = docx.Document()
+          d2.add_heading("PostgreSQL Failover Procedure", level=1)
+          d2.add_paragraph(
+              f"When logs show ERR_PG_POOL_EXHAUSTED_{token}, verify primary health with pg_isready "
+              "and rotate idle database connections before promoting the standby replica."
+          )
+          d2.save(pg_path)
+
+          sla_path = f"/tmp/service-sla-{token}.xlsx"
+          wb = openpyxl.Workbook()
+          ws = wb.active
+          ws.title = "QuarterlySLA"
+          ws.append(["Service", "TargetUptime", "BudgetMinutes"])
+          ws.append([f"billing-gateway-{token}", "99.95%", 21])
+          wb.save(sla_path)
+
+          print("[*] 1. Importing 3 corpus documents via `durag import`...")
+          inc_id = import_file(inc_path, f"incident,tag-{token}")
+          pg_id = import_file(pg_path, f"runbook,tag-{token}")
+          sla_id = import_file(sla_path, f"sla,tag-{token}")
+
+          print("[*] 2. Waiting for Event Consumer + ONNX Embedding Service to index all 3 docs...")
+          for did in (inc_id, pg_id, sla_id):
+              wait_indexed(did)
+          print("[+] All 3 documents indexed with sentence-transformers/all-MiniLM-L6-v2 embeddings.")
+
+          # 3. Semantic query -> Checkout Outage Postmortem must rank #1
+          r_sem = httpx.post(
+              f"{api_url}/api/v1/search",
+              json={"query": "why did the checkout service fail with memory errors", "top_k": 3, "tags": [f"tag-{token}"]},
+              timeout=30.0,
+          )
+          r_sem.raise_for_status()
+          sem_hits = r_sem.json()["hits"]
+          assert sem_hits and sem_hits[0]["document_id"] == inc_id, sem_hits
+          print(f"[+] Semantic search top-1 matched incident doc (score={sem_hits[0]['fused_score']}).")
+
+          # 4. Exact DevOps token keyword query -> PostgreSQL Failover Procedure must rank #1
+          r_kw = httpx.post(
+              f"{api_url}/api/v1/search",
+              json={"query": f"ERR_PG_POOL_EXHAUSTED_{token}", "top_k": 3, "tags": [f"tag-{token}"]},
+              timeout=30.0,
+          )
+          r_kw.raise_for_status()
+          kw_hits = r_kw.json()["hits"]
+          assert kw_hits and kw_hits[0]["document_id"] == pg_id, kw_hits
+          assert kw_hits[0]["sparse_score"] is not None, kw_hits[0]
+          print(f"[+] Exact token search top-1 matched failover doc (sparse={kw_hits[0]['sparse_score']}).")
+
+          # 5. Metadata filter query (document_types=['xlsx'], tags=['sla']) -> ONLY SLA workbook
+          r_flt = httpx.post(
+              f"{api_url}/api/v1/search",
+              json={"query": "billing uptime budget", "top_k": 5, "document_types": ["xlsx"], "tags": [f"tag-{token}"]},
+              timeout=30.0,
+          )
+          r_flt.raise_for_status()
+          flt_hits = r_flt.json()["hits"]
+          assert len(flt_hits) == 1 and flt_hits[0]["document_id"] == sla_id, flt_hits
+          assert flt_hits[0]["sheet_name"] == "QuarterlySLA", flt_hits[0]
+          print("[+] Metadata filters (document_type=xlsx, tags) returned exact subset.")
+
+          # 6. Verify `durag reindex` rebuilds index from archived MinIO original after wiping chunks
+          dsn = (
+              f"host={os.environ['POSTGRES_HOST']} port={os.environ['POSTGRES_PORT']} "
+              f"dbname={os.environ['POSTGRES_DB']} user={os.environ['POSTGRES_USER']} "
+              f"password={os.environ['POSTGRES_PASSWORD']}"
+          )
+          with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+              cur.execute("DELETE FROM document_chunks WHERE document_id = %s", (inc_id,))
+              conn.commit()
+
+          print("[*] 3. Testing `durag reindex` rebuild from archived MinIO original...")
+          re_res = subprocess.run(
+              ["durag", "reindex", "--document-id", inc_id, "--json"],
+              capture_output=True, text=True, check=True,
+          )
+          re_data = json.loads(re_res.stdout)
+          assert re_data["indexed"] == 1 and re_data["total_chunks"] >= 1, re_data
+
+          r_after = httpx.post(
+              f"{api_url}/api/v1/search",
+              json={"query": "checkout OOMKilled CrashLoopBackOff", "top_k": 3, "tags": [f"tag-{token}"]},
+              timeout=30.0,
+          )
+          r_after.raise_for_status()
+          assert r_after.json()["hits"][0]["document_id"] == inc_id
+          print("[+] `durag reindex` rebuilt vectors from MinIO original and restored searchability!")
+
+          # Clean up synthetic test records
+          with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+              for did in created_ids:
+                  cur.execute("DELETE FROM documents WHERE id = %s", (did,))
+              for key in created_keys:
+                  cur.execute("DELETE FROM ingestion_events WHERE object_key = %s", (key,))
+              conn.commit()
+          print("[+] Phase 4 E2E hybrid search, filtering, and reindex test PASSED!")
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "128Mi"
+        limits:
+          cpu: "250m"
+          memory: "256Mi"
+{{- end }}

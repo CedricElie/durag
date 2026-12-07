@@ -88,6 +88,25 @@ consumer:
       cpu: "1"
       memory: "1Gi"
 
+# Phase 4.9 — Production Embedding Service with PVC model cache
+embedding:
+  enabled: true
+  replicaCount: 1
+  clientBackend: "http"
+  serverBackend: "fastembed"
+  model: "sentence-transformers/all-MiniLM-L6-v2"
+  dimension: 384
+  cache:
+    enabled: true
+    size: "2Gi"
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2"
+      memory: "2Gi"
+
 # Phase 1.9 — Production backups
 backups:
   enabled: true
