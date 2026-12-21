@@ -143,7 +143,7 @@ Build the read path: question → retrieval → LLM → cited answer, packaged a
 |---|---|---|---|---|
 | 6.1 | Done | Integrate Ollama into the Helm chart with configurable model-pulling initContainer | `templates/ollama-deployment.yaml`, `ollama-service.yaml`, `ollama-pvc.yaml` (`qwen2.5:1.5b` local / `qwen2.5:3b` prod) | 0.1, 0.2 |
 | 6.2 | Done | Implement query router: classify question type (narrative vs. structured/spreadsheet vs. summary) | `QueryRouter` & `QueryPlan` in `src/durag/query/router.py` | 4.5 |
-| 6.3 | Done | Implement retrieval pipeline: query → hybrid search → candidate passages | `RAGQueryService` in `src/durag/query/service.py` with `±1` neighbor chunk context expansion (`v0.6.2`), document diversity & folder/metadata filters | 4.5, 6.2 |
+| 6.3 | Done | Implement retrieval pipeline: query → hybrid search → candidate passages | `RAGQueryService` in `src/durag/query/service.py` with `±1` neighbor chunk expansion (`v0.6.2`), smart follow-up detection, KB-aware typo correction, & folder-aware catalog listing (`v0.6.3`) | 4.5, 6.2 |
 | 6.4 | Done | Implement calibrated chunk accuracy rating & ONNX cross-encoder reranker (≥ 50% primary threshold) | `HttpCrossEncoderReranker` (`Xenova/ms-marco-MiniLM-L-6-v2` at `POST /v1/rerank`) + `LexicalOverlapReranker` fallback (`src/durag/query/reranker.py`, `v0.6.2`) | 6.3 |
 | 6.5 | Done | Implement answer synthesis: bounded excerpts + question → Ollama (or OpenAI API) | `OllamaLLM`, `OpenAILLM`, `ExtractiveFallbackLLM` in `src/durag/query/llm.py` with sharp Markdown/table prompts (`v0.6.2`) | 6.1, 6.3 |
 | 6.6 | Done | Implement citation generation: stable source IDs resolved to filename, page, provenance (used-only) | `AnswerCitation` with `accuracy_score`, unused chunk/file stripping & sequential renumbering (`v0.6.1`) | 6.5, 1.5 |
@@ -171,7 +171,7 @@ Build the user-facing interface for document upload, folders, and conversational
 | 7.4 | Done | Implement conversational question/answer interface with persistent sessions | Multi-turn chat with Markdown/GFM tables & `< 40%` certainty badges (`v0.6.2`), persisted in PostgreSQL (`003_add_chat_sessions.sql`), sidebar history, rename/delete | 6.12, 7.1 |
 | 7.5 | Done | Render citations as clickable links resolved to filename, page/sheet, source, and date | Inline `[S#]` citation pills + expandable Sources tray opening highlighted Chunk Inspector | 7.4 |
 | 7.6 | Done | Add metadata & folder filter controls (folder, document type, tags, excerpt count) | Chat Filters bar, Hybrid Search filters, and folder-scoped retrieval (`004_add_folders.sql`) | 7.4, 4.6 |
-| 7.7 | Done | Implement document browser with Knowledge Base folders, status, provenance & summaries | Folder CRUD, drag-to-move documents, inline folder selector, Chunk Inspector, & Summarize modal | 1.5, 7.1 |
+| 7.7 | Done | Implement document browser with Knowledge Base folders, status, provenance & summaries | Folder CRUD, drag-to-move, inline folder selector, permanent Delete + duplicate Replace (`v0.6.3`), Chunk Inspector, & Summarize modal | 1.5, 7.1 |
 | 7.8 | Deferred | Implement polling worker status dashboard (last run, documents processed, errors) | Deferred while email polling is on halt (`GET /api/v1/polling/status` backend ready) | 5.13, 7.1 |
 | 7.9 | Done | Build and containerize frontend | Multi-stage `ui/Dockerfile` (Node 20 → unprivileged NGINX reverse proxy) | 7.1–7.7 |
 | 7.10 | Done | Package Web UI into Helm chart (`templates/ui-deployment.yaml`, `ui-service.yaml`, `ingress.yaml`) | `ui-deployment.yaml`, `ui-service.yaml`, `ingress.yaml` in `charts/durag` | 7.9, 0.2, 0.6 |
@@ -180,23 +180,23 @@ Build the user-facing interface for document upload, folders, and conversational
 
 ---
 
-## Phase 8 — Production hardening and operations
+## Phase 8 — Production hardening and operations *(In progress — 8.1 completed in v0.6.3)*
 
 Make the system reliable, secure, and maintainable for long-term use through Helm chart configurations and Day-2 operations.
 
-| ID | Task | Deliverable | Depends on |
-|---|---|---|---|
-| 8.1 | Implement deletion operation (remove indexed chunks, extracted content, and original per retention policy) | Delete propagates across MinIO, PG, and index | 2.10, 4.7 |
-| 8.2 | Package bucket reconciliation into Helm chart templates (`templates/reconciliation-cronjob.yaml`) | Automated cron job detecting inventory drift | 1.5, 1.2, 0.2 |
-| 8.3 | Add structured logging (JSON) across all services | Logs queryable; no secrets or document content logged | All services |
-| 8.4 | Integrate Prometheus & Grafana monitoring via Helm (`ServiceMonitor` templates and subchart values) | Helm values enable dashboards for ingestion, queue depth, retrieval latency | 0.2 |
-| 8.5 | Standardize health checks, readiness, and liveness probes across all Helm deployment templates | K8s automatically restarts unhealthy pods | All deployments |
-| 8.6 | Implement backup restoration test (MinIO + PostgreSQL) as a runbook and automated test | Documented and tested restore procedure | 1.9 |
-| 8.7 | Package NetworkPolicies and PodDisruptionBudgets in Helm chart (`templates/networkpolicies.yaml`) | In-cluster traffic isolated; pod availability safeguarded | 0.2 |
-| 8.8 | Parameterize all CPU/memory requests and limits across `values.yaml` and `values-prod.yaml` | Workloads resource-bounded and predictable | All deployments |
-| 8.9 | Implement dead-letter handling for failed events | Failed events visible and retryable | 1.7, 2.6 |
-| 8.10 | Run end-to-end evaluation: extraction coverage, retrieval relevance, citation correctness, latency | Quality report against representative corpus | 3.10, 4.10, 6.13 |
-| 8.11 | Write operational runbook for Helm lifecycle: install, values profiles, upgrades, rollback, secret rotation | Runbook in `docs/` covering `helm upgrade`, `helm rollback`, and chart versioning | All |
+| ID | Status | Task | Deliverable | Depends on |
+|---|---|---|---|---|
+| 8.1 | Done | Implement deletion operation (remove indexed chunks, extracted content, and original per retention policy) | `DELETE /api/v1/documents/{id}`, `durag delete`, MinIO + PG cascade delete, & UI Delete/Replace (`v0.6.3`) | 2.10, 4.7 |
+| 8.2 | Pending | Package bucket reconciliation into Helm chart templates (`templates/reconciliation-cronjob.yaml`) | Automated cron job detecting inventory drift | 1.5, 1.2, 0.2 |
+| 8.3 | Pending | Add structured logging (JSON) across all services | Logs queryable; no secrets or document content logged | All services |
+| 8.4 | Pending | Integrate Prometheus & Grafana monitoring via Helm (`ServiceMonitor` templates and subchart values) | Helm values enable dashboards for ingestion, queue depth, retrieval latency | 0.2 |
+| 8.5 | Pending | Standardize health checks, readiness, and liveness probes across all Helm deployment templates | K8s automatically restarts unhealthy pods | All deployments |
+| 8.6 | Pending | Implement backup restoration test (MinIO + PostgreSQL) as a runbook and automated test | Documented and tested restore procedure | 1.9 |
+| 8.7 | Pending | Package NetworkPolicies and PodDisruptionBudgets in Helm chart (`templates/networkpolicies.yaml`) | In-cluster traffic isolated; pod availability safeguarded | 0.2 |
+| 8.8 | Pending | Parameterize all CPU/memory requests and limits across `values.yaml` and `values-prod.yaml` | Workloads resource-bounded and predictable | All deployments |
+| 8.9 | Pending | Implement dead-letter handling for failed events | Failed events visible and retryable | 1.7, 2.6 |
+| 8.10 | Pending | Run end-to-end evaluation: extraction coverage, retrieval relevance, citation correctness, latency | Quality report against representative corpus | 3.10, 4.10, 6.13 |
+| 8.11 | Pending | Write operational runbook for Helm lifecycle: install, values profiles, upgrades, rollback, secret rotation | Runbook in `docs/` covering `helm upgrade`, `helm rollback`, and chart versioning | All |
 
 **Exit criteria:** The complete system is deployed and upgraded solely via `helm upgrade --install`, handles pod restarts and retries gracefully, and has working monitoring and backup restoration.
 
@@ -326,7 +326,7 @@ helm test durag -n durag --logs
 
 # Package locally or install published OCI release (GHCR)
 helm package ./charts/durag --destination ./dist/
-helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.6.2 -n durag -f ./charts/durag/values-local.yaml
+helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.6.3 -n durag -f ./charts/durag/values-local.yaml
 ```
 
 ---

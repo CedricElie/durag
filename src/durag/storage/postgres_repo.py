@@ -221,6 +221,8 @@ class MetadataRepository(Protocol):
 
     def mark_document_rejected(self, document_id: str, reason: str) -> None: ...
 
+    def delete_document(self, document_id: str) -> bool: ...
+
     def record_provenance(
         self,
         *,
@@ -1346,3 +1348,14 @@ class PostgresMetadataRepository:
             row = cur.fetchone()
             conn.commit()
             return self._row_to_document(row) if row else None
+
+    def delete_document(self, document_id: str) -> bool:
+        """Permanently delete a document and cascade-delete its chunks and provenance (WBS 8.1)."""
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM documents WHERE id = %s RETURNING id",
+                (document_id,),
+            )
+            deleted = cur.fetchone() is not None
+            conn.commit()
+            return deleted

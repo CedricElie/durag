@@ -44,6 +44,13 @@ class ObjectStore(Protocol):
         version_id: str | None = None,
     ) -> bytes: ...
 
+    def delete_object(
+        self,
+        bucket: str,
+        object_key: str,
+        version_id: str | None = None,
+    ) -> bool: ...
+
 
 class MinIOObjectStore:
     """Concrete MinIO S3 object store backed by the official minio SDK."""
@@ -132,3 +139,23 @@ class MinIOObjectStore:
         finally:
             response.close()
             response.release_conn()
+
+    def delete_object(
+        self,
+        bucket: str,
+        object_key: str,
+        version_id: str | None = None,
+    ) -> bool:
+        from minio.error import S3Error
+
+        try:
+            self._client.remove_object(
+                bucket_name=bucket,
+                object_name=object_key,
+                version_id=version_id,
+            )
+            return True
+        except S3Error as exc:
+            if exc.code in {"NoSuchKey", "NoSuchObject", "NoSuchVersion", "NoSuchBucket"}:
+                return False
+            raise

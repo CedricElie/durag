@@ -245,6 +245,13 @@ def create_app(
             raise HTTPException(status_code=404, detail="Document not found.")
         return asdict(doc)
 
+    @app.delete("/api/v1/documents/{document_id}")
+    def delete_document(document_id: str) -> dict:
+        result = service.delete_document(document_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return {"deleted": True, **result.to_dict()}
+
     @app.get("/api/v1/documents/{document_id}/chunks")
     def get_document_chunks(document_id: str) -> dict:
         doc = repo.find_document_by_id(document_id)

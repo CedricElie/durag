@@ -71,6 +71,12 @@ class InMemoryObjectStore:
         entry = self.objects[(bucket, object_key)]
         return entry[0]
 
+    def delete_object(
+        self, bucket: str, object_key: str, version_id: str | None = None
+    ) -> bool:
+        self.call_log.append("minio.delete_object")
+        return self.objects.pop((bucket, object_key), None) is not None
+
 
 class InMemoryMetadataRepository:
     def __init__(self, call_log: list[str] | None = None) -> None:
@@ -158,6 +164,15 @@ class InMemoryMetadataRepository:
         for did, doc in list(self.docs_by_id.items()):
             if doc.folder_id == folder_id:
                 self.docs_by_id[did] = DocumentRecord(**{**doc.__dict__, "folder_id": None})
+        return True
+
+    def delete_document(self, document_id: str) -> bool:
+        self.call_log.append("pg.delete_document")
+        if document_id not in self.docs_by_id:
+            return False
+        del self.docs_by_id[document_id]
+        self.chunks_by_doc.pop(document_id, None)
+        self.provenance = [p for p in self.provenance if p.get("document_id") != document_id]
         return True
 
     def move_document_to_folder(
@@ -524,6 +539,51 @@ class TestIngestionServiceAndConsumer(unittest.TestCase):
         self.assertTrue(repo.delete_folder(ops.id))
         self.assertEqual(len(repo.list_documents(unfiled_only=True)), 1)
         self.assertEqual(repo.find_document_by_id(r1.document_id).folder_id, None)  # type: ignore[union-attr]
+
+    def test_delete_document_removes_minio_pg_chunks_and_allows_clean_reupload(self) -> None:
+        call_log: list[str] = []
+        repo = InMemoryMetadataRepository(call_log=call_log)
+        store = InMemoryObjectStore(call_log=call_log)
+        svc = IngestionService(repo, store)
+
+        first = svc.ingest_bytes("report.pdf", SAMPLE_PDF, tags=["ops"])
+        self.assertEqual(first.status, "accepted")
+        assert first.document_id is not None and first.object_key is not None
+
+        # Simulate indexed chunks stored for the document
+        repo.chunks_by_doc[first.document_id] = [
+            ChunkRecord(
+                id=str(uuid.uuid4()),
+                document_id=first.document_id,
+                chunk_index=0,
+                content="Kubernetes pod OOMKilled root cause analysis.",
+            )
+        ]
+
+        # Re-uploading identical bytes before deletion is flagged as duplicate
+        dup = svc.ingest_bytes("report.pdf", SAMPLE_PDF, tags=["ops"])
+        self.assertEqual(dup.status, "duplicate")
+        self.assertEqual(dup.document_id, first.document_id)
+
+        # Delete propagates across MinIO, PG metadata, chunks, and provenance
+        deleted = svc.delete_document(first.document_id)
+        assert deleted is not None
+        self.assertTrue(deleted.deleted_from_minio)
+        self.assertTrue(deleted.deleted_from_db)
+        self.assertEqual(deleted.deleted_chunks, 1)
+        self.assertIsNone(store.stat_object(first.bucket or "durag-raw-documents", first.object_key))
+        self.assertIsNone(repo.find_document_by_id(first.document_id))
+        self.assertEqual(repo.list_document_chunks(first.document_id), [])
+        self.assertEqual(repo.provenance, [])
+
+        # Second delete is safely idempotent (returns None -> API 404)
+        self.assertIsNone(svc.delete_document(first.document_id))
+
+        # Re-uploading the exact same PDF now succeeds cleanly as a fresh document
+        reupload = svc.ingest_bytes("report.pdf", SAMPLE_PDF, tags=["ops"])
+        self.assertEqual(reupload.status, "accepted")
+        self.assertIsNotNone(reupload.document_id)
+        self.assertNotEqual(reupload.document_id, first.document_id)
 
 
 if __name__ == "__main__":

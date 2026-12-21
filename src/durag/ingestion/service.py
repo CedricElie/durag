@@ -40,6 +40,22 @@ class IngestionResult:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class DeleteDocumentResult:
+    """Structured outcome of deleting a document across MinIO, PostgreSQL, and search index (WBS 8.1)."""
+
+    document_id: str
+    original_filename: str
+    bucket: str
+    object_key: str
+    deleted_chunks: int
+    deleted_from_minio: bool
+    deleted_from_db: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
 class IngestionService:
     """Validates, deduplicates, records metadata/provenance, and uploads originals to MinIO."""
 
@@ -195,4 +211,36 @@ class IngestionService:
             size_bytes=validation.size_bytes,
             tags=normalized_tags,
             folder_id=folder_id,
+        )
+
+    def delete_document(self, document_id: str) -> DeleteDocumentResult | None:
+        """Delete a document's archived original from MinIO and cascade-remove chunks & metadata from PG (WBS 8.1)."""
+        doc = self._repo.find_document_by_id(document_id)
+        if doc is None:
+            return None
+
+        chunk_count = 0
+        if hasattr(self._repo, "list_document_chunks"):
+            try:
+                chunk_count = len(self._repo.list_document_chunks(document_id))  # type: ignore[attr-defined]
+            except Exception:
+                chunk_count = 0
+
+        # Remove archived original from MinIO without version_id so least-privilege s3:DeleteObject suffices
+        deleted_from_minio = False
+        if hasattr(self._object_store, "delete_object"):
+            deleted_from_minio = self._object_store.delete_object(
+                bucket=doc.bucket,
+                object_key=doc.object_key,
+            )
+
+        deleted_from_db = self._repo.delete_document(document_id)
+        return DeleteDocumentResult(
+            document_id=doc.id,
+            original_filename=doc.original_filename,
+            bucket=doc.bucket,
+            object_key=doc.object_key,
+            deleted_chunks=chunk_count,
+            deleted_from_minio=deleted_from_minio,
+            deleted_from_db=deleted_from_db,
         )

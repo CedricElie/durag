@@ -2,8 +2,8 @@ apiVersion: v2
 name: durag
 description: Private, long-lived operational knowledge base with verifiable provenance and hybrid RAG retrieval
 type: application
-version: 0.6.2
-appVersion: "0.6.2"
+version: 0.6.3
+appVersion: "0.6.3"
 keywords:
   - rag
   - search

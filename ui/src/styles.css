@@ -1664,3 +1664,50 @@ select:focus {
   border-radius: 50%;
   background: #d97706;
 }
+
+/* Danger / Delete controls & confirmation modal */
+.chip-btn-danger {
+  color: var(--err);
+  border-color: var(--err-border);
+  background: #ffffff;
+}
+
+.chip-btn-danger:hover:not(:disabled) {
+  background: var(--err-bg);
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+
+.chip-btn-danger-solid {
+  background: var(--err);
+  border-color: var(--err);
+  color: #ffffff;
+}
+
+.chip-btn-danger-solid:hover:not(:disabled) {
+  background: #991b1b;
+  border-color: #991b1b;
+}
+
+.chip-btn-xs {
+  padding: 0.16rem 0.52rem;
+  font-size: 0.74rem;
+}
+
+.modal-sheet-sm {
+  max-width: 460px;
+}
+
+.confirm-copy {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 1.25rem;
+}

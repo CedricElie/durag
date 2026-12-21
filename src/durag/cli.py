@@ -565,6 +565,60 @@ def build_cli() -> Any:
             interval_seconds=interval,
         )
 
+    @cli.command(name="delete")
+    @click.argument("document_id")
+    @click.option(
+        "--api-url",
+        default=None,
+        help="Ingestion Service HTTP URL (defaults to DURAG_INGESTION_API_URL or direct MinIO/PG).",
+    )
+    @click.option(
+        "--direct",
+        is_flag=True,
+        help="Delete directly via PostgreSQL + MinIO instead of calling the Ingestion API.",
+    )
+    @click.option("--json", "as_json", is_flag=True, help="Output structured JSON.")
+    def delete_cmd(
+        document_id: str,
+        api_url: str | None,
+        direct: bool,
+        as_json: bool,
+    ) -> None:
+        """Delete a document from MinIO, PostgreSQL metadata, and the search index (WBS 8.1)."""
+        settings = DuragSettings.from_env()
+        target_api = None if direct else (api_url or settings.ingestion_api_url)
+
+        if target_api:
+            import httpx
+
+            with httpx.Client(timeout=30.0) as client:
+                resp = client.delete(
+                    f"{target_api.rstrip('/')}/api/v1/documents/{document_id}"
+                )
+                if resp.status_code == 404:
+                    click.echo(f"Document '{document_id}' not found.", err=True)
+                    sys.exit(1)
+                resp.raise_for_status()
+                payload = resp.json()
+        else:
+            from durag.ingestion.api import build_default_service
+
+            service, _ = build_default_service(settings)
+            result = service.delete_document(document_id)
+            if result is None:
+                click.echo(f"Document '{document_id}' not found.", err=True)
+                sys.exit(1)
+            payload = {"deleted": True, **result.to_dict()}
+
+        if as_json:
+            click.echo(json.dumps(payload, indent=2))
+        else:
+            click.echo(
+                f"Deleted {payload['original_filename']} ({payload['document_id']}) "
+                f"— removed {payload['deleted_chunks']} chunk(s), "
+                f"minio={payload['deleted_from_minio']}."
+            )
+
     @cli.command(name="run-consumer")
     def run_consumer() -> None:
         """Run the idempotent NATS JetStream MinIO event consumer worker."""

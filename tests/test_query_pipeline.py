@@ -458,6 +458,29 @@ class TestPhase6QueryPipeline(unittest.TestCase):
         self.assertIn("pool_size to 120", ans.answer)
         self.assertEqual(len(ans.citations), 1)
 
+    def test_typo_correction_and_new_topic_does_not_inherit_unrelated_history(self) -> None:
+        from durag.query.service import _correct_query_typos, _is_followup_question, _strip_outer_markdown_fence
+
+        class _FakeDoc:
+            original_filename = "Designing a Google Cloud landing zone for both OpenShift Container Platform (OCP) .pdf"
+            folder_name = "BOOKS"
+            tags = ("cloud", "kubernetes")
+
+        # Typo "openshfit" corrects cleanly against KB filename vocabulary
+        self.assertEqual(
+            _correct_query_typos("what is openshfit ?", [_FakeDoc()]),
+            "what is openshift ?",
+        )
+        # Unrelated standalone question must NOT be treated as a follow-up to prior turn
+        self.assertFalse(_is_followup_question("what is openshift ?"))
+        self.assertTrue(_is_followup_question("What about remediation?"))
+        self.assertTrue(_is_followup_question("Tell me more about it"))
+        # Outer ```markdown fences are unwrapped cleanly
+        self.assertEqual(
+            _strip_outer_markdown_fence("```markdown\n**Title**\n- Item 1\n``` [S1]"),
+            "**Title**\n- Item 1 [S1]",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

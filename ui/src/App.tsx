@@ -15,6 +15,7 @@ import {
   createChatSession,
   createFolder,
   deleteChatSession,
+  deleteDocument,
   deleteFolder,
   fetchChatSession,
   fetchChatSessions,
@@ -46,6 +47,8 @@ interface UploadItem {
   objectKey: string | null;
   sha256: string | null;
   tags: string[];
+  file?: File;
+  folderId?: string | null;
 }
 
 function formatBytes(bytes: number): string {
@@ -158,6 +161,8 @@ export default function App() {
   const [selectedFolder, setSelectedFolder] = useState<string>(""); // "" = all, "unfiled" = unfiled, or UUID
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<DocumentSummary | null>(null);
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   const [renamingFolderName, setRenamingFolderName] = useState("");
@@ -377,6 +382,8 @@ export default function App() {
         objectKey: null,
         sha256: null,
         tags: parsedTags,
+        file,
+        folderId: effectiveFolderId,
       }));
 
       setUploads((prev) => [...pendingItems, ...prev]);
@@ -491,6 +498,43 @@ export default function App() {
       await Promise.all([loadDocuments(), loadFolders()]);
     } catch (err) {
       setFolderError(err instanceof Error ? err.message : "Failed to move document");
+    }
+  };
+
+  const handleConfirmDeleteDocument = async (doc: DocumentSummary) => {
+    setDeletingDocId(doc.id);
+    setDocsError(null);
+    try {
+      await deleteDocument(doc.id);
+      setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
+      setUploads((prev) => prev.filter((u) => u.documentId !== doc.id));
+      if (inspectDoc?.id === doc.id) setInspectDoc(null);
+      if (summaryModal?.data?.document_id === doc.id) setSummaryModal(null);
+      setConfirmDeleteDoc(null);
+      await Promise.all([loadDocuments(), loadFolders()]);
+    } catch (err) {
+      setDocsError(err instanceof Error ? err.message : "Failed to delete document");
+      setConfirmDeleteDoc(null);
+    } finally {
+      setDeletingDocId(null);
+    }
+  };
+
+  const handleReplaceDuplicate = async (item: UploadItem) => {
+    if (!item.documentId) return;
+    setDeletingDocId(item.documentId);
+    setDocsError(null);
+    try {
+      await deleteDocument(item.documentId);
+      setUploads((prev) => prev.filter((u) => u.localId !== item.localId));
+      await Promise.all([loadDocuments(), loadFolders()]);
+      if (item.file) {
+        await handleFiles([item.file], item.folderId ?? null);
+      }
+    } catch (err) {
+      setDocsError(err instanceof Error ? err.message : "Failed to replace document");
+    } finally {
+      setDeletingDocId(null);
     }
   };
 
@@ -1055,6 +1099,18 @@ export default function App() {
                           <span className="upload-toast-reason" title={u.reason}>
                             · {u.reason.slice(0, 50)}
                           </span>
+                        )}
+                        {st === "duplicate" && u.documentId && (
+                          <button
+                            type="button"
+                            className="chip-btn chip-btn-danger chip-btn-xs"
+                            disabled={deletingDocId === u.documentId}
+                            onClick={() => handleReplaceDuplicate(u)}
+                          >
+                            {deletingDocId === u.documentId
+                              ? "Replacing..."
+                              : "Replace"}
+                          </button>
                         )}
                       </div>
                     );
@@ -1659,6 +1715,15 @@ export default function App() {
                                     Summarize
                                   </button>
                                 )}
+                                <button
+                                  className="chip-btn chip-btn-danger"
+                                  disabled={deletingDocId === doc.id}
+                                  onClick={() => setConfirmDeleteDoc(doc)}
+                                >
+                                  {deletingDocId === doc.id
+                                    ? "Deleting..."
+                                    : "Delete"}
+                                </button>
                               </div>
                             </td>
                           </tr>
@@ -1780,22 +1845,37 @@ export default function App() {
                                 <p className="activity-reason">{item.reason}</p>
                               )}
                             </div>
-                            {item.documentId &&
-                              ["indexed", "parsed", "duplicate"].includes(
-                                st
-                              ) && (
+                            <div className="row-actions">
+                              {item.documentId &&
+                                ["indexed", "parsed", "duplicate"].includes(
+                                  st
+                                ) && (
+                                  <button
+                                    className="chip-btn"
+                                    onClick={() =>
+                                      openChunkInspector(
+                                        item.documentId!,
+                                        item.filename
+                                      )
+                                    }
+                                  >
+                                    Inspect Chunks
+                                  </button>
+                                )}
+                              {st === "duplicate" && item.documentId && (
                                 <button
-                                  className="chip-btn"
-                                  onClick={() =>
-                                    openChunkInspector(
-                                      item.documentId!,
-                                      item.filename
-                                    )
-                                  }
+                                  className="chip-btn chip-btn-danger"
+                                  disabled={deletingDocId === item.documentId}
+                                  onClick={() => handleReplaceDuplicate(item)}
                                 >
-                                  Inspect Chunks
+                                  {deletingDocId === item.documentId
+                                    ? "Replacing..."
+                                    : item.file
+                                      ? "Delete & Re-upload"
+                                      : "Delete Existing"}
                                 </button>
                               )}
+                            </div>
                           </div>
                         );
                       })}
@@ -1984,6 +2064,63 @@ export default function App() {
                   <pre className="passage-pre">{chunk.content}</pre>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Delete Document Modal */}
+      {confirmDeleteDoc && (
+        <div
+          className="modal-overlay"
+          onClick={() => !deletingDocId && setConfirmDeleteDoc(null)}
+        >
+          <div
+            className="modal-sheet modal-sheet-sm"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-top">
+              <div>
+                <h3>Delete document</h3>
+                <p className="doc-sub">{confirmDeleteDoc.original_filename}</p>
+              </div>
+              <button
+                className="icon-btn"
+                disabled={Boolean(deletingDocId)}
+                onClick={() => setConfirmDeleteDoc(null)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="modal-content">
+              <p className="confirm-copy">
+                This permanently removes{" "}
+                <strong>{confirmDeleteDoc.original_filename}</strong> from
+                MinIO/Silo storage along with its{" "}
+                <strong>{confirmDeleteDoc.chunk_count} indexed chunk(s)</strong>{" "}
+                and provenance records. Once deleted, you can upload the file
+                again cleanly.
+              </p>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="chip-btn"
+                  disabled={Boolean(deletingDocId)}
+                  onClick={() => setConfirmDeleteDoc(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="chip-btn chip-btn-danger-solid"
+                  disabled={deletingDocId === confirmDeleteDoc.id}
+                  onClick={() => handleConfirmDeleteDocument(confirmDeleteDoc)}
+                >
+                  {deletingDocId === confirmDeleteDoc.id
+                    ? "Deleting..."
+                    : "Delete permanently"}
+                </button>
+              </div>
             </div>
           </div>
         </div>

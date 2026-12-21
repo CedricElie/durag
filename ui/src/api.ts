@@ -309,6 +309,31 @@ export async function moveDocumentToFolder(
   }
 }
 
+export async function deleteDocument(documentId: string): Promise<{
+  deleted: boolean;
+  document_id: string;
+  original_filename: string;
+  deleted_chunks: number;
+  deleted_from_minio: boolean;
+  deleted_from_db: boolean;
+}> {
+  const res = await fetch(`${API_BASE}/api/v1/documents/${encodeURIComponent(documentId)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let msg = `Failed to delete document (HTTP ${res.status})`;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed.detail) msg = parsed.detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
 export async function fetchDocumentChunks(documentId: string): Promise<{
   document_id: string;
   status: string;

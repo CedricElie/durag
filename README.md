@@ -24,8 +24,8 @@
 | Search index | `pgvector` (HNSW cosine) + PostgreSQL `tsvector` GIN with RRF hybrid retrieval & metadata filters |
 | Embeddings & Reranker | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384-dim multilingual ONNX embeddings) + `Xenova/ms-marco-MiniLM-L-6-v2` (ONNX cross-encoder `/v1/rerank`) via `fastembed` in `durag-embedding` |
 | Event queue | NATS JetStream (file-backed PVC, Helm subchart) |
-| Ingestion, Query & CLI | FastAPI + Uvicorn + Click (`durag import`, `durag search`, `durag ask`, `durag reindex`, `durag poll`, `durag serve-ingestion`, `durag serve-embedding`, `durag serve-query`, `durag run-consumer`) |
-| Web UI | Vite + React + TypeScript (`react-markdown` + `remark-gfm`) served via unprivileged NGINX (`durag-ui`, conversational chat with Markdown/tables, `< 40%` low-certainty labels, persistent sessions, Knowledge Base folders, drag-and-drop uploads, clickable citations) |
+| Ingestion, Query & CLI | FastAPI + Uvicorn + Click (`durag import`, `durag delete`, `durag search`, `durag ask`, `durag reindex`, `durag poll`, `durag serve-ingestion`, `durag serve-embedding`, `durag serve-query`, `durag run-consumer`) |
+| Web UI | Vite + React + TypeScript (`react-markdown` + `remark-gfm`) served via unprivileged NGINX (`durag-ui`, conversational chat with Markdown/tables, `< 40%` low-certainty labels, persistent sessions, Knowledge Base folders, document deletion & duplicate replacement, drag-and-drop uploads, clickable citations) |
 | Email ingestion | `google-api-python-client` (Gmail), `msal` + `httpx` (Microsoft Graph), `imaplib` (generic IMAP) — optional, disabled by default |
 | Parsing | Native local (`pdfplumber`/`pypdf` with empty-password unlock & streaming large-PDF support, `python-docx`, `openpyxl`) + pluggable `Docling` PDF adapter ([evaluation](docs/parser-evaluation.md)) |
 | LLM | Ollama in-cluster (`qwen2.5:1.5b` local / `qwen2.5:3b` prod, PVC model cache) with `±1` neighbor context expansion, ≥ 50% primary chunk accuracy rating, best-effort fallback with `< 40%` very-low certainty flagging & used-only citation filtering / OpenAI API (opt-in only via `DURAG_ALLOW_EXTERNAL_LLM=true`) |
@@ -79,10 +79,10 @@ helm dependency build ./charts/durag
 ./scripts/validate.sh
 
 # 4. Build and push the backend and Web UI container images to the local Kind registry
-docker build -t localhost:5001/durag:0.6.2 .
-docker push localhost:5001/durag:0.6.2
-docker build -t localhost:5001/durag-ui:0.6.2 ./ui
-docker push localhost:5001/durag-ui:0.6.2
+docker build -t localhost:5001/durag:0.6.3 .
+docker push localhost:5001/durag:0.6.3
+docker build -t localhost:5001/durag-ui:0.6.3 ./ui
+docker push localhost:5001/durag-ui:0.6.3
 
 # 5. Deploy durag (MinIO/Silo, PostgreSQL/pgvector, NATS, Embedding Service, Ollama LLM, Query Service, Ingestion API, Event Consumer, Web UI, Backups)
 helm upgrade --install durag ./charts/durag \
@@ -130,6 +130,9 @@ durag search "ERR_PG_POOL_EXHAUSTED" --type docx --json
 # Ask natural-language questions with grounded inline citations via local Ollama
 durag ask "What was the root cause in the October incident report?" --tag incident
 
+# Delete a document across MinIO, PostgreSQL metadata, and the vector/text index
+durag delete <document_id>
+
 # Rebuild all chunks and vector embeddings from archived MinIO originals
 durag reindex --json
 ```
@@ -140,7 +143,7 @@ Each SemVer tag (`vX.Y.Z`) automatically publishes a packaged chart to GitHub Re
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 0.6.2 \
+  --version 0.6.3 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \
