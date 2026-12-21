@@ -2,19 +2,18 @@
 
 **durag** is a private, long-lived, knowledge base for operational documents. It collects supported PDF, Word, and Excel documents from email attachments and manual uploads, preserves their provenance, and makes them searchable for cited answers and summaries.
 
-> **Status:** In active development — **Phase 0** (Kind bootstrap, Helm scaffolding, CI/validation, SOPS), **Phase 1** (MinIO/Silo, PostgreSQL/`pgvector`, NATS JetStream, schema migrations, backups), **Phase 2** (core ingestion service, `durag import` CLI, idempotent NATS event consumer), **Phase 3** (PDF/DOCX/XLSX parsers with owner-locked & large-PDF support, pluggable Docling adapter, quality gate, structure-aware chunking), **Phase 4** (multilingual `paraphrase-multilingual-MiniLM-L12-v2` ONNX embedding & `ms-marco-MiniLM-L-6-v2` cross-encoder reranking service, `pgvector` + `tsvector` RRF hybrid search, metadata filters, and `durag reindex`), **Phase 5** (Gmail/Graph/IMAP email polling worker — optional, disabled by default), **Phase 6** (in-cluster Ollama LLM, Query Service with `±1` neighbor chunk expansion, ONNX cross-encoder reranking, best-effort highest-score answering with `< 40%` low-certainty labeling, used-only citations, prompt-injection defenses, hierarchical summarization, and `durag ask`), and **Phase 7** (white conversational Web UI with rich Markdown/GFM table rendering, persistent chat history, Knowledge Base folders, drag-and-drop uploads, chunk inspector, and hybrid search) are complete. Next up: **Phase 8** (production hardening & observability). Do not commit plaintext credentials or private documents to this repository.
+> **Status (`v1.0.0`):** Ready for self-hosted local & Kubernetes deployment — **Phases 0–7** and **WBS 8.1 (Document Deletion)** are complete: Kind/Kubernetes Helm packaging, MinIO/Silo archival, PostgreSQL 18 + `pgvector` HNSW + `tsvector` hybrid RRF search, NATS JetStream event pipeline, PDF/DOCX/XLSX parsing (owner-password unlock, streaming large-PDF support, pluggable Docling adapter), multilingual ONNX embeddings (`paraphrase-multilingual-MiniLM-L12-v2`) + ONNX cross-encoder reranking (`ms-marco-MiniLM-L-6-v2`), `±1` neighbor chunk context expansion, in-cluster autonomous Ollama LLM (`qwen2.5:3b`, zero cloud APIs required), typo-tolerant & folder-aware RAG with used-only citations and `< 40%` very-low certainty labeling, optional email polling (disabled by default), and a clean white conversational Web UI with persistent chat history, Knowledge Base folders, drag-and-drop uploads, and permanent document deletion/replacement. Remaining **Phase 8** observability & operational hardening tasks are tracked in [docs/wbs.md](docs/wbs.md). Do not commit plaintext credentials or private documents to this repository.
 
-## What it should do
+## Key capabilities
 
-- Import attachments from Gmail, Microsoft 365, and generic IMAP via a **polling worker** (scheduled background service); accept documents via drag-and-drop Web UI and CLI import.
-- Preserve unmodified originals in MinIO with enough metadata to trace each answer to its source.
-- Parse mixed-format documents (including tables) and flag unsupported or low-quality extraction.
-- Accumulate content over months and years without relying on a single long-context prompt.
-- Search by meaning and exact technical tokens (service names, error codes, versions, IPs, hashes).
-- Produce grounded answers and summaries with citations and clear uncertainty.
-- Keep sync repeatable, documents deduplicated, and the search index rebuildable from originals.
+- **100% local & autonomous:** runs end-to-end on Kubernetes via Helm with in-cluster Ollama (`qwen2.5:3b`) and ONNX models — no external cloud LLM keys required.
+- **Multi-channel ingestion & organization:** upload PDF, DOCX, and XLSX via drag-and-drop Web UI (with Knowledge Base folders & one-click duplicate replacement), `durag import` CLI, or optional Gmail/Microsoft 365/IMAP polling.
+- **Verifiable provenance & safe deletion:** archives unmodified originals in MinIO/Silo with SHA-256 deduplication and propagates deletions cleanly across MinIO, PostgreSQL, and `pgvector` (`DELETE /api/v1/documents/{id}` / `durag delete`).
+- **Multilingual hybrid retrieval & reranking:** combines 384-dim multilingual semantic search (`pgvector`), exact keyword search (`tsvector`), ONNX cross-encoder reranking, `±1` neighbor chunk expansion, and KB-aware typo tolerance.
+- **Grounded synthesis & transparent certainty:** renders structured Markdown & GFM tables with clickable used-only `[S#]` citations, hierarchical summaries, and a `< 40%` very-low certainty badge when evidence is weak.
+- **Rebuildable by design:** run `durag reindex` anytime to re-parse, re-chunk, and re-embed from archived MinIO originals.
 
-## Proposed stack
+## Stack
 
 | Component | Choice |
 |---|---|
@@ -79,10 +78,10 @@ helm dependency build ./charts/durag
 ./scripts/validate.sh
 
 # 4. Build and push the backend and Web UI container images to the local Kind registry
-docker build -t localhost:5001/durag:0.6.3 .
-docker push localhost:5001/durag:0.6.3
-docker build -t localhost:5001/durag-ui:0.6.3 ./ui
-docker push localhost:5001/durag-ui:0.6.3
+docker build -t localhost:5001/durag:1.0.0 .
+docker push localhost:5001/durag:1.0.0
+docker build -t localhost:5001/durag-ui:1.0.0 ./ui
+docker push localhost:5001/durag-ui:1.0.0
 
 # 5. Deploy durag (MinIO/Silo, PostgreSQL/pgvector, NATS, Embedding Service, Ollama LLM, Query Service, Ingestion API, Event Consumer, Web UI, Backups)
 helm upgrade --install durag ./charts/durag \
@@ -135,6 +134,9 @@ durag delete <document_id>
 
 # Rebuild all chunks and vector embeddings from archived MinIO originals
 durag reindex --json
+
+# Follow live document parsing & embedding logs in Kubernetes
+kubectl logs -n durag -f deploy/durag-event-consumer | grep -v "DEBUG \[httpcore"
 ```
 
 ### Installing from the published OCI Helm chart
@@ -143,7 +145,7 @@ Each SemVer tag (`vX.Y.Z`) automatically publishes a packaged chart to GitHub Re
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 0.6.3 \
+  --version 1.0.0 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \

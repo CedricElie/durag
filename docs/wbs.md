@@ -180,7 +180,7 @@ Build the user-facing interface for document upload, folders, and conversational
 
 ---
 
-## Phase 8 — Production hardening and operations *(In progress — 8.1 completed in v0.6.3)*
+## Phase 8 — Production hardening and operations *(In progress — 8.1 completed; v1.0.0 GA shipped with Phases 0–7 + 8.1)*
 
 Make the system reliable, secure, and maintainable for long-term use through Helm chart configurations and Day-2 operations.
 
@@ -326,7 +326,7 @@ helm test durag -n durag --logs
 
 # Package locally or install published OCI release (GHCR)
 helm package ./charts/durag --destination ./dist/
-helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.6.3 -n durag -f ./charts/durag/values-local.yaml
+helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 1.0.0 -n durag -f ./charts/durag/values-local.yaml
 ```
 
 ---

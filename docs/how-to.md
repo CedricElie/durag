@@ -26,7 +26,7 @@ Every step includes the exact terminal command to run and the expected output to
 
 ### Hardware Requirements
 * **CPU:** 4+ vCPUs recommended
-* **Memory:** 8 GB RAM minimum (16 GB recommended for running local models & stateful backing services)
+* **Memory:** 12 GB RAM recommended for local `qwen2.5:3b` (8 GB minimum with `qwen2.5:1.5b`, 16 GB+ for larger models & HA)
 * **Disk:** 20 GB free space (Docker storage and MinIO PVC volume cache)
 
 ### Software Requirements
@@ -217,30 +217,30 @@ durag --version
 
 *Expected output:*
 ```text
-durag 0.6.3
+durag 1.0.0
 ```
 
 ### 4.2 Build the Multi-Stage Docker Images (Backend & Web UI)
 Build both the Python backend image (`Dockerfile`) and the React/NGINX Web UI image (`ui/Dockerfile`):
 
 ```bash
-docker build -t localhost:5001/durag:0.6.3 .
-docker build -t localhost:5001/durag-ui:0.6.3 ./ui
+docker build -t localhost:5001/durag:1.0.0 .
+docker build -t localhost:5001/durag-ui:1.0.0 ./ui
 ```
 
 ### 4.3 Push Images to Local Registry
 Push both images to the local `kind-registry`:
 
 ```bash
-docker push localhost:5001/durag:0.6.3
-docker push localhost:5001/durag-ui:0.6.3
+docker push localhost:5001/durag:1.0.0
+docker push localhost:5001/durag-ui:1.0.0
 ```
 
 *Expected output:*
 ```text
 The push refers to repository [localhost:5001/durag]
 ...
-0.6.3: digest: sha256:... size: 856
+1.0.0: digest: sha256:... size: 856
 ```
 
 ---
@@ -297,7 +297,7 @@ Or deploy directly from the published GHCR OCI chart:
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 0.6.3 \
+  --version 1.0.0 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \
@@ -639,6 +639,19 @@ git push origin <your-branch>
   ```bash
   kubectl config use-context kind-durag-local
   ```
+
+### Monitoring Live Document Processing Logs
+Watch the ingestion, parsing, and embedding pipeline in real time:
+```bash
+# Follow PDF/DOCX/XLSX parsing and embedding batches
+kubectl logs -n durag -f deploy/durag-event-consumer | grep -v "DEBUG \[httpcore"
+
+# Follow ONNX embedding & cross-encoder reranker requests
+kubectl logs -n durag -f deploy/durag-embedding
+
+# Follow RAG query & Ollama generation requests
+kubectl logs -n durag -f deploy/durag-query
+```
 
 ---
 
