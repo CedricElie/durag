@@ -107,6 +107,48 @@ embedding:
       cpu: "2"
       memory: "2Gi"
 
+# Phase 6 — Production Ollama + Query Service
+ollama:
+  enabled: true
+  model: "qwen2.5:3b"
+  pullModelOnStart: true
+  persistence:
+    enabled: true
+    size: "20Gi"
+  resources:
+    requests:
+      cpu: "1"
+      memory: "2Gi"
+    limits:
+      cpu: "4"
+      memory: "4Gi"
+
+query:
+  enabled: true
+  replicaCount: 2
+  llmBackend: "ollama"
+  llmModel: "qwen2.5:3b"
+  allowExternalLlm: false
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "1"
+      memory: "512Mi"
+
+# Phase 7 — Web UI
+ui:
+  enabled: true
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "128Mi"
+
 # Phase 1.9 — Production backups
 backups:
   enabled: true

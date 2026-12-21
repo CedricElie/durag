@@ -13,7 +13,13 @@ from typing import Any
 from durag.cli import format_result_line, format_summary, parse_tags, run_import_files
 from durag.ingestion.service import IngestionService
 from durag.storage.minio_client import StoredObjectInfo
-from durag.storage.postgres_repo import ChunkRecord, DocumentRecord
+from durag.storage.postgres_repo import (
+    ChunkRecord,
+    DocumentRecord,
+    DocumentSummary,
+    FolderRecord,
+    SyncCheckpoint,
+)
 from durag.worker.consumer import MinIOEventProcessor, parse_minio_event_payload
 from test_parsing_quality import _build_minimal_pdf
 
@@ -72,6 +78,8 @@ class InMemoryMetadataRepository:
         self.provenance: list[dict[str, Any]] = []
         self.events: dict[str, dict[str, Any]] = {}
         self.chunks_by_doc: dict[str, list[ChunkRecord]] = {}
+        self.checkpoints: dict[tuple[str, str], SyncCheckpoint] = {}
+        self.folders: dict[str, FolderRecord] = {}
         self.call_log = call_log if call_log is not None else []
 
     def ping(self) -> bool:
@@ -97,6 +105,117 @@ class InMemoryMetadataRepository:
 
     def list_document_chunks(self, document_id: str) -> list[ChunkRecord]:
         return list(self.chunks_by_doc.get(document_id, []))
+
+    def get_sync_checkpoint(
+        self, provider: str, account_id: str
+    ) -> SyncCheckpoint | None:
+        return self.checkpoints.get((provider, account_id))
+
+    def upsert_sync_checkpoint(self, checkpoint: SyncCheckpoint) -> None:
+        self.checkpoints[(checkpoint.provider, checkpoint.account_id)] = checkpoint
+
+    def list_sync_checkpoints(self) -> list[SyncCheckpoint]:
+        return list(self.checkpoints.values())
+
+    def create_folder(
+        self, name: str, *, parent_id: str | None = None
+    ) -> FolderRecord:
+        fid = str(uuid.uuid4())
+        rec = FolderRecord(id=fid, name=name.strip(), parent_id=parent_id)
+        self.folders[fid] = rec
+        return rec
+
+    def list_folders(self) -> list[FolderRecord]:
+        return [
+            FolderRecord(
+                id=f.id,
+                name=f.name,
+                parent_id=f.parent_id,
+                document_count=sum(
+                    1
+                    for d in self.docs_by_id.values()
+                    if d.folder_id == f.id and d.status != "deleted"
+                ),
+            )
+            for f in sorted(self.folders.values(), key=lambda x: x.name.lower())
+        ]
+
+    def get_folder(self, folder_id: str) -> FolderRecord | None:
+        return self.folders.get(folder_id)
+
+    def rename_folder(self, folder_id: str, name: str) -> FolderRecord | None:
+        f = self.folders.get(folder_id)
+        if f is None:
+            return None
+        updated = FolderRecord(id=f.id, name=name.strip(), parent_id=f.parent_id)
+        self.folders[folder_id] = updated
+        return updated
+
+    def delete_folder(self, folder_id: str) -> bool:
+        if folder_id not in self.folders:
+            return False
+        del self.folders[folder_id]
+        for did, doc in list(self.docs_by_id.items()):
+            if doc.folder_id == folder_id:
+                self.docs_by_id[did] = DocumentRecord(**{**doc.__dict__, "folder_id": None})
+        return True
+
+    def move_document_to_folder(
+        self, document_id: str, folder_id: str | None
+    ) -> DocumentRecord | None:
+        doc = self.docs_by_id.get(document_id)
+        if doc is None or doc.status == "deleted":
+            return None
+        updated = DocumentRecord(**{**doc.__dict__, "folder_id": folder_id})
+        self.docs_by_id[document_id] = updated
+        return updated
+
+    def list_documents(
+        self,
+        *,
+        status: str | None = None,
+        document_type: str | None = None,
+        tag: str | None = None,
+        folder_id: str | None = None,
+        unfiled_only: bool = False,
+        limit: int = 100,
+    ) -> list[DocumentSummary]:
+        results: list[DocumentSummary] = []
+        for doc in self.docs_by_id.values():
+            if doc.status == "deleted":
+                continue
+            if status and doc.status != status:
+                continue
+            if document_type and doc.document_type != document_type:
+                continue
+            if tag and tag not in doc.tags:
+                continue
+            if unfiled_only and doc.folder_id is not None:
+                continue
+            if folder_id and doc.folder_id != folder_id:
+                continue
+            folder = self.folders.get(doc.folder_id) if doc.folder_id else None
+            results.append(
+                DocumentSummary(
+                    id=doc.id,
+                    bucket=doc.bucket,
+                    object_key=doc.object_key,
+                    object_version=doc.object_version,
+                    content_sha256=doc.content_sha256,
+                    original_filename=doc.original_filename,
+                    detected_mime=doc.detected_mime,
+                    document_type=doc.document_type,
+                    size_bytes=doc.size_bytes,
+                    status=doc.status,
+                    status_reason=doc.status_reason,
+                    tags=list(doc.tags),
+                    chunk_count=len(self.chunks_by_doc.get(doc.id, [])),
+                    provenance_count=sum(1 for p in self.provenance if p["document_id"] == doc.id),
+                    folder_id=doc.folder_id,
+                    folder_name=folder.name if folder else None,
+                )
+            )
+        return results[:limit]
 
     def find_document_by_sha256(self, content_sha256: str) -> DocumentRecord | None:
         for doc in self.docs_by_id.values():
@@ -125,6 +244,7 @@ class InMemoryMetadataRepository:
         document_type: str,
         size_bytes: int,
         tags: list[str],
+        folder_id: str | None = None,
     ) -> DocumentRecord:
         self.call_log.append("pg.create_pending_document")
         rec = DocumentRecord(
@@ -139,6 +259,7 @@ class InMemoryMetadataRepository:
             size_bytes=size_bytes,
             status="pending",
             tags=list(tags),
+            folder_id=folder_id,
         )
         self.docs_by_id[document_id] = rec
         return rec
@@ -186,27 +307,6 @@ class InMemoryMetadataRepository:
         }
         return True
 
-    def replace_document_chunks(self, document_id: str, chunks: list[Any]) -> int:
-        stored = [
-            ChunkRecord(
-                id=str(uuid.uuid4()),
-                document_id=document_id,
-                chunk_index=c.chunk_index,
-                content=c.content,
-                page_number=c.page_number,
-                sheet_name=c.sheet_name,
-                section_heading=c.section_heading,
-                metadata=dict(c.metadata or {}),
-                parser_version=c.parser_version,
-            )
-            for c in chunks
-        ]
-        self.chunks_by_doc[document_id] = stored
-        return len(stored)
-
-    def list_document_chunks(self, document_id: str) -> list[ChunkRecord]:
-        return list(self.chunks_by_doc.get(document_id, []))
-
     def update_ingestion_event_status(
         self, event_id: str, status: str, *, last_error: str | None = None
     ) -> None:
@@ -234,27 +334,6 @@ class InMemoryMetadataRepository:
             }
         )
         return True
-
-    def replace_document_chunks(self, document_id: str, chunks: list[Any]) -> int:
-        stored = [
-            ChunkRecord(
-                id=str(uuid.uuid4()),
-                document_id=document_id,
-                chunk_index=c.chunk_index,
-                content=c.content,
-                page_number=c.page_number,
-                sheet_name=c.sheet_name,
-                section_heading=c.section_heading,
-                metadata=dict(c.metadata or {}),
-                parser_version=c.parser_version,
-            )
-            for c in chunks
-        ]
-        self.chunks_by_doc[document_id] = stored
-        return len(stored)
-
-    def list_document_chunks(self, document_id: str) -> list[ChunkRecord]:
-        return list(self.chunks_by_doc.get(document_id, []))
 
 
 class TestIngestionServiceAndConsumer(unittest.TestCase):
@@ -402,6 +481,49 @@ class TestIngestionServiceAndConsumer(unittest.TestCase):
                 format_summary(results),
                 "Summary: 4 file(s) processed (1 accepted, 1 duplicate, 2 rejected)",
             )
+
+    def test_list_documents_filters_and_counts(self) -> None:
+        repo = InMemoryMetadataRepository()
+        store = InMemoryObjectStore()
+        svc = IngestionService(repo, store)
+
+        r1 = svc.ingest_bytes("alpha.pdf", SAMPLE_PDF, tags=["ops", "runbook"])
+        assert r1.document_id is not None
+        # Duplicate upload increments provenance count without adding another document row
+        svc.ingest_bytes("alpha-dup.pdf", SAMPLE_PDF, tags=["extra"])
+
+        all_docs = repo.list_documents()
+        self.assertEqual(len(all_docs), 1)
+        self.assertEqual(all_docs[0].id, r1.document_id)
+        self.assertEqual(all_docs[0].provenance_count, 2)
+        self.assertEqual(len(repo.list_documents(status="pending")), 1)
+        self.assertEqual(len(repo.list_documents(status="indexed")), 0)
+        self.assertEqual(len(repo.list_documents(document_type="pdf", tag="ops")), 1)
+        self.assertEqual(len(repo.list_documents(tag="nonexistent")), 0)
+
+    def test_folder_crud_and_document_organization(self) -> None:
+        repo = InMemoryMetadataRepository()
+        store = InMemoryObjectStore()
+        svc = IngestionService(repo, store)
+
+        finance = repo.create_folder("Finance")
+        ops = repo.create_folder("Operations")
+        r1 = svc.ingest_bytes("invoice.pdf", SAMPLE_PDF, folder_id=finance.id)
+        assert r1.document_id is not None
+        self.assertEqual(r1.folder_id, finance.id)
+        self.assertEqual(len(repo.list_documents(folder_id=finance.id)), 1)
+        self.assertEqual(len(repo.list_documents(unfiled_only=True)), 0)
+
+        moved = repo.move_document_to_folder(r1.document_id, ops.id)
+        assert moved is not None
+        self.assertEqual(moved.folder_id, ops.id)
+        self.assertEqual(len(repo.list_documents(folder_id=ops.id)), 1)
+        self.assertEqual(len(repo.list_documents(folder_id=finance.id)), 0)
+
+        # Deleting a folder preserves documents by moving them back to unfiled
+        self.assertTrue(repo.delete_folder(ops.id))
+        self.assertEqual(len(repo.list_documents(unfiled_only=True)), 1)
+        self.assertEqual(repo.find_document_by_id(r1.document_id).folder_id, None)  # type: ignore[union-attr]
 
 
 if __name__ == "__main__":

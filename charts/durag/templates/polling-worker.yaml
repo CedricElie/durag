@@ -1,0 +1,182 @@
+{{- define "durag.pollingWorkerPodSpec" -}}
+{{- $secretName := printf "%s-secrets" (include "durag.fullname" .) -}}
+{{- $isCronJob := eq (.Values.pollingWorker.type | default "CronJob") "CronJob" -}}
+serviceAccountName: {{ include "durag.serviceAccountName" . }}
+{{- if $isCronJob }}
+restartPolicy: OnFailure
+{{- end }}
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+containers:
+  - name: polling-worker
+    image: "{{ .Values.pollingWorker.image.repository }}:{{ .Values.pollingWorker.image.tag | default .Chart.AppVersion }}"
+    imagePullPolicy: {{ .Values.pollingWorker.image.pullPolicy | default "IfNotPresent" }}
+    {{- if $isCronJob }}
+    args:
+      - "poll"
+      - "--now"
+    {{- else }}
+    args:
+      - "run-poller"
+      - "--interval"
+      - {{ .Values.pollingWorker.intervalSeconds | default 900 | quote }}
+    {{- end }}
+    envFrom:
+      - configMapRef:
+          name: {{ include "durag.fullname" . }}-config
+    env:
+      - name: DURAG_POLL_PROVIDERS
+        value: {{ join "," (.Values.pollingWorker.providers | default list) | quote }}
+      - name: DURAG_POLL_INTERVAL_SECONDS
+        value: {{ .Values.pollingWorker.intervalSeconds | default 900 | quote }}
+      - name: DURAG_POLL_MAX_MESSAGES
+        value: {{ .Values.pollingWorker.maxMessages | default 50 | quote }}
+      - name: GMAIL_ACCOUNT_ID
+        value: {{ .Values.pollingWorker.gmail.accountId | default "me" | quote }}
+      - name: GMAIL_LABEL
+        value: {{ .Values.pollingWorker.gmail.label | default "rag-ingest" | quote }}
+      - name: GRAPH_ACCOUNT_ID
+        value: {{ .Values.pollingWorker.graph.accountId | default "me" | quote }}
+      - name: GRAPH_FOLDER
+        value: {{ .Values.pollingWorker.graph.folder | default "Inbox" | quote }}
+      - name: GRAPH_CATEGORY
+        value: {{ .Values.pollingWorker.graph.category | default "rag-ingest" | quote }}
+      - name: IMAP_HOST
+        value: {{ .Values.pollingWorker.imap.host | default "" | quote }}
+      - name: IMAP_PORT
+        value: {{ .Values.pollingWorker.imap.port | default 993 | quote }}
+      - name: IMAP_USE_SSL
+        value: {{ .Values.pollingWorker.imap.useSsl | default true | quote }}
+      - name: IMAP_FOLDER
+        value: {{ .Values.pollingWorker.imap.folder | default "INBOX" | quote }}
+      - name: IMAP_SEARCH_CRITERIA
+        value: {{ .Values.pollingWorker.imap.searchCriteria | default "ALL" | quote }}
+      - name: POSTGRES_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: {{ include "durag.postgresSecretName" . }}
+            key: password
+      {{- if and .Values.secrets.enabled .Values.secrets.minio.appAccessKey }}
+      - name: MINIO_ACCESS_KEY
+        valueFrom:
+          secretKeyRef:
+            name: {{ $secretName }}
+            key: MINIO_APP_ACCESS_KEY
+      - name: MINIO_SECRET_KEY
+        valueFrom:
+          secretKeyRef:
+            name: {{ $secretName }}
+            key: MINIO_APP_SECRET_KEY
+      {{- else }}
+      - name: MINIO_ACCESS_KEY
+        valueFrom:
+          secretKeyRef:
+            name: {{ include "durag.minioSecretName" . }}
+            key: rootUser
+      - name: MINIO_SECRET_KEY
+        valueFrom:
+          secretKeyRef:
+            name: {{ include "durag.minioSecretName" . }}
+            key: rootPassword
+      {{- end }}
+      {{- range $key := list "GMAIL_CREDENTIALS_JSON" "GMAIL_TOKEN_JSON" "GRAPH_TENANT_ID" "GRAPH_CLIENT_ID" "GRAPH_CLIENT_SECRET" "GRAPH_ACCESS_TOKEN" "IMAP_USERNAME" "IMAP_PASSWORD" }}
+      - name: {{ $key }}
+        valueFrom:
+          secretKeyRef:
+            name: {{ $secretName }}
+            key: {{ $key }}
+            optional: true
+      {{- end }}
+    {{- if not $isCronJob }}
+    livenessProbe:
+      exec:
+        command:
+          - /bin/sh
+          - -c
+          - test -n "$(find /tmp/poller-healthy -mmin -2 2>/dev/null)"
+      initialDelaySeconds: 10
+      periodSeconds: 20
+    readinessProbe:
+      exec:
+        command:
+          - /bin/sh
+          - -c
+          - test -f /tmp/poller-healthy
+      initialDelaySeconds: 5
+      periodSeconds: 10
+    {{- end }}
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+          - ALL
+    {{- with .Values.pollingWorker.resources }}
+    resources:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+{{- with (.Values.pollingWorker.nodeSelector | default .Values.nodeSelector) }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.affinity }}
+affinity:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- if .Values.pollingWorker.enabled }}
+{{- $isCronJob := eq (.Values.pollingWorker.type | default "CronJob") "CronJob" }}
+{{- if $isCronJob }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "durag.fullname" . }}-polling-worker
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: polling-worker
+spec:
+  schedule: {{ .Values.pollingWorker.schedule | default "*/15 * * * *" | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            {{- include "durag.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: polling-worker
+        spec:
+          {{- include "durag.pollingWorkerPodSpec" . | nindent 10 }}
+{{- else }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "durag.fullname" . }}-polling-worker
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: polling-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "durag.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: polling-worker
+  template:
+    metadata:
+      labels:
+        {{- include "durag.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: polling-worker
+    spec:
+      {{- include "durag.pollingWorkerPodSpec" . | nindent 6 }}
+{{- end }}
+{{- end }}

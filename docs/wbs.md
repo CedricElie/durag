@@ -110,73 +110,73 @@ Build the searchable index that powers the read path, packaged and configured vi
 
 ---
 
-## Phase 5 — Email polling worker
+## Phase 5 — Email polling worker ✅ *(Completed — v0.6.0, disabled by default via `pollingWorker.enabled: false`)*
 
 Implement the scheduled email ingestion service, packaged as a configurable Helm template.
 
-| ID | Task | Deliverable | Depends on |
-|---|---|---|---|
-| 5.1 | Implement provider adapter interface | Common API for all email providers | 0.5 |
-| 5.2 | Implement Gmail adapter (`google-api-python-client`, `gmail.readonly`, label filter) | Gmail polling functional against test mailbox | 5.1 |
-| 5.3 | Implement Microsoft Graph adapter (`msal` + `requests`, `Mail.Read`, folder/category filter) | Graph polling functional against test mailbox | 5.1 |
-| 5.4 | Implement generic IMAP adapter (`imaplib` + `email`, folder + SEARCH filter) | IMAP polling functional | 5.1 |
-| 5.5 | Implement checkpoint persistence (historyId / deltaLink / IMAP UID) in PostgreSQL | Incremental sync resumes from last position | 5.2–5.4, 1.5 |
-| 5.6 | Implement historical backfill mode (full scan, then switch to incremental) | One-time backfill completes and transitions | 5.5 |
-| 5.7 | Wire attachment downloads into the shared ingestion pipeline (validate → hash → MinIO → event) | Email attachments indexed like CLI imports | 5.2–5.4, 2.1–2.4 |
-| 5.8 | Record email provenance (provider, message_id, subject, sender, received_date, filename) | Provenance rows in metadata registry | 5.7 |
-| 5.9 | Handle throttling, pagination, transient failures, and non-fatal per-attachment errors | Robust polling under provider limits | 5.7 |
-| 5.10 | Implement configurable schedule (cron expression or sleep interval) | Schedule settable via config/env | 5.7 |
-| 5.11 | Implement on-demand CLI trigger (`durag poll --provider gmail --now`) | Manual poll for testing/debugging | 5.10 |
-| 5.12 | Manage OAuth credentials and email secrets in Helm templates (`templates/secrets.yaml` or external-secrets) | Secure credential handling integrated with Helm values | 0.8 |
-| 5.13 | Package polling worker into Helm chart (`templates/polling-worker.yaml`, toggleable as CronJob or Deployment) | Scheduled worker pod deployed and managed via Helm values | 5.10, 0.2, 0.6 |
-| 5.14 | Write integration tests against a test mailbox with known attachments | Tests verify end-to-end email → index | 5.7 |
+| ID | Status | Task | Deliverable | Depends on |
+|---|---|---|---|---|
+| 5.1 | Done | Implement provider adapter interface | `EmailProviderAdapter`, `EmailMessage`, `EmailAttachment` in `src/durag/polling/base.py` | 0.5 |
+| 5.2 | Done | Implement Gmail adapter (`google-api-python-client`, `gmail.readonly`, label filter) | `src/durag/polling/gmail_adapter.py` | 5.1 |
+| 5.3 | Done | Implement Microsoft Graph adapter (`msal` + `httpx`, `Mail.Read`, folder/category filter) | `src/durag/polling/graph_adapter.py` | 5.1 |
+| 5.4 | Done | Implement generic IMAP adapter (`imaplib` + `email`, folder + SEARCH filter) | `src/durag/polling/imap_adapter.py` | 5.1 |
+| 5.5 | Done | Implement checkpoint persistence (historyId / deltaLink / IMAP UID) in PostgreSQL | `SyncCheckpoint` CRUD in `src/durag/storage/postgres_repo.py` | 5.2–5.4, 1.5 |
+| 5.6 | Done | Implement historical backfill mode (full scan, then switch to incremental) | Backfill → incremental cursor transition in `src/durag/polling/worker.py` | 5.5 |
+| 5.7 | Done | Wire attachment downloads into the shared ingestion pipeline (validate → hash → MinIO → event) | `EmailPollingWorker` feeds `IngestionService` | 5.2–5.4, 2.1–2.4 |
+| 5.8 | Done | Record email provenance (provider, message_id, subject, sender, received_date, filename) | Email provenance fields persisted via `service.py` / `postgres_repo.py` | 5.7 |
+| 5.9 | Done | Handle throttling, pagination, transient failures, and non-fatal per-attachment errors | `src/durag/polling/retry.py` backoff + per-attachment isolation | 5.7 |
+| 5.10 | Done | Implement configurable schedule (cron expression or sleep interval) | CronJob schedule / Deployment interval in `values.yaml` & `durag run-poller` | 5.7 |
+| 5.11 | Done | Implement on-demand CLI trigger (`durag poll --provider gmail --now`) | `durag poll` in `src/durag/cli.py` + `GET /api/v1/polling/status` | 5.10 |
+| 5.12 | Done | Manage OAuth credentials and email secrets in Helm templates (`templates/secrets.yaml` or external-secrets) | Email credentials wired into `templates/secrets.yaml`, `secrets.example.yaml`, `.sops.yaml` | 0.8 |
+| 5.13 | Done | Package polling worker into Helm chart (`templates/polling-worker.yaml`, toggleable as CronJob or Deployment) | `charts/durag/templates/polling-worker.yaml` (off by default) | 5.10, 0.2, 0.6 |
+| 5.14 | Done | Write integration tests against a test mailbox with known attachments | `tests/test_email_polling.py` + live K8s `templates/tests/test-polling-e2e.yaml` | 5.7 |
 
-**Exit criteria:** The polling worker runs on schedule via Helm deployment, picks up labeled email attachments, and they appear in the search index with correct provenance.
+**Exit criteria:** ✅ The polling worker can be enabled via Helm values, syncs labeled email attachments incrementally with checkpoints, and indexes attachments with full email provenance.
 
 ---
 
-## Phase 6 — RAG query layer and answer generation
+## Phase 6 — RAG query layer and answer generation ✅ *(Completed — v0.6.0)*
 
 Build the read path: question → retrieval → LLM → cited answer, packaged as Helm services.
 
-| ID | Task | Deliverable | Depends on |
-|---|---|---|---|
-| 6.1 | Integrate Ollama as a Helm chart dependency/subchart with configurable model-pulling initContainer | Ollama running and managed via `durag` Helm release | 0.1, 0.2 |
-| 6.2 | Implement query router: classify question type (narrative vs. structured/spreadsheet) | Router returns query plan | 4.5 |
-| 6.3 | Implement retrieval pipeline: query → hybrid search → candidate passages | Ranked passages with source metadata | 4.5, 6.2 |
-| 6.4 | Implement optional cross-encoder reranker (add only after baseline measurement) | Reranker improves top-k precision | 6.3 |
-| 6.5 | Implement answer synthesis: bounded excerpts + question → Ollama (or OpenAI API) | Grounded answer from supplied evidence | 6.1, 6.3 |
-| 6.6 | Implement citation generation: stable source IDs resolved to filename, page, provenance | Each answer statement has a traceable citation | 6.5, 1.5 |
-| 6.7 | Implement uncertainty handling: model states when evidence is missing or conflicting | Explicit abstention in answers | 6.5 |
-| 6.8 | Implement hierarchical summarization for long documents | Section summaries → document summary with citations | 6.5 |
-| 6.9 | Add optional OpenAI API backend (configurable via Helm values, explicit data-sharing approval required) | Switchable answer model configured via Helm | 6.5, 0.8 |
-| 6.10 | Implement CLI query command (`durag ask "question" [--filters ...]`) | CLI returns answer with citations | 6.5, 6.6 |
-| 6.11 | Implement prompt-injection defenses: context size limits, input sanitization | Retrieved text cannot invoke tools | 6.5 |
-| 6.12 | Package Query Service into Helm chart (`templates/query-deployment.yaml`, `query-service.yaml`) | Query API accessible within cluster via Helm service | 6.10, 0.2, 0.6 |
-| 6.13 | Write answer quality tests: known questions → expected citations, abstention on unknowns | Baseline quality measured | 6.10 |
+| ID | Status | Task | Deliverable | Depends on |
+|---|---|---|---|---|
+| 6.1 | Done | Integrate Ollama into the Helm chart with configurable model-pulling initContainer | `templates/ollama-deployment.yaml`, `ollama-service.yaml`, `ollama-pvc.yaml` (`qwen2.5:1.5b` local / `qwen2.5:3b` prod) | 0.1, 0.2 |
+| 6.2 | Done | Implement query router: classify question type (narrative vs. structured/spreadsheet vs. summary) | `QueryRouter` & `QueryPlan` in `src/durag/query/router.py` | 4.5 |
+| 6.3 | Done | Implement retrieval pipeline: query → hybrid search → candidate passages | `RAGQueryService` in `src/durag/query/service.py` with document diversity & folder/metadata filters | 4.5, 6.2 |
+| 6.4 | Done | Implement optional passage reranker | `LexicalOverlapReranker` in `src/durag/query/reranker.py` | 6.3 |
+| 6.5 | Done | Implement answer synthesis: bounded excerpts + question → Ollama (or OpenAI API) | `OllamaLLM`, `OpenAILLM`, `ExtractiveFallbackLLM` in `src/durag/query/llm.py` | 6.1, 6.3 |
+| 6.6 | Done | Implement citation generation: stable source IDs resolved to filename, page, provenance | `AnswerCitation` + `list_document_provenance` in `service.py` / `postgres_repo.py` | 6.5, 1.5 |
+| 6.7 | Done | Implement uncertainty handling: model states when evidence is missing or conflicting | Explicit abstention guard & conflict instructions in `service.py` | 6.5 |
+| 6.8 | Done | Implement hierarchical summarization for long documents | `summarize_document()` + `POST /api/v1/summarize/{document_id}` | 6.5 |
+| 6.9 | Done | Add optional OpenAI API backend (configurable via Helm values, explicit data-sharing approval required) | `OpenAILLM` guarded by `DURAG_ALLOW_EXTERNAL_LLM=true` | 6.5, 0.8 |
+| 6.10 | Done | Implement CLI query command (`durag ask "question" [--filters ...]`) | `durag ask` & `durag serve-query` in `src/durag/cli.py` | 6.5, 6.6 |
+| 6.11 | Done | Implement prompt-injection defenses: context size limits, input sanitization | `src/durag/query/safety.py` + degenerate tag-only output guard | 6.5 |
+| 6.12 | Done | Package Query Service into Helm chart (`templates/query-deployment.yaml`, `query-service.yaml`) | FastAPI Query Service (`src/durag/query/api.py`) packaged in Helm | 6.10, 0.2, 0.6 |
+| 6.13 | Done | Write answer quality tests: known questions → expected citations, abstention on unknowns | `tests/test_query_pipeline.py` + live K8s `templates/tests/test-query-e2e.yaml` | 6.10 |
 
-**Exit criteria:** `durag ask "What was the root cause in the October incident report?"` returns a grounded answer citing the correct document, page, and source via the Helm-managed query stack.
+**Exit criteria:** ✅ `durag ask` and `POST /api/v1/ask` return natural-language grounded answers citing the exact document, page/sheet, and source via the Helm-managed Ollama + Query stack, and abstain when evidence is missing.
 
 ---
 
-## Phase 7 — Web UI
+## Phase 7 — Web UI ✅ *(Completed — v0.6.0, 7.8 deferred while email polling is paused)*
 
-Build the user-facing interface for document upload and question answering, packaged into the `durag` Helm chart.
+Build the user-facing interface for document upload, folders, and conversational question answering, packaged into the `durag` Helm chart.
 
-| ID | Task | Deliverable | Depends on |
-|---|---|---|---|
-| 7.1 | Choose frontend framework and set up project (e.g., Next.js or Vite + React) | Buildable frontend project | — |
-| 7.2 | Implement drag-and-drop / file-selection upload UI | Files submitted to ingestion service API | 2.10, 7.1 |
-| 7.3 | Show per-file upload status (accepted, duplicate, indexing, needs review, rejected) | Real-time status feedback | 7.2, 2.8 |
-| 7.4 | Implement question/answer interface | User types question → sees grounded answer with citations | 6.12, 7.1 |
-| 7.5 | Render citations as clickable links resolved to filename, page/sheet, source, and date | Citations navigable | 7.4 |
-| 7.6 | Add metadata filter controls (date range, document type, source, tags) | Filtered queries from the UI | 7.4, 4.6 |
-| 7.7 | Implement document browser: list indexed documents, status, provenance | Overview of the knowledge base | 1.5, 7.1 |
-| 7.8 | Implement polling worker status dashboard (last run, documents processed, errors) | Operational visibility | 5.13, 7.1 |
-| 7.9 | Build and containerize frontend | Docker image for the Web UI | 7.1–7.8 |
-| 7.10 | Package Web UI into Helm chart (`templates/ui-deployment.yaml`, `ui-service.yaml`, `ingress.yaml`) | UI accessible from browser via Helm-configured Ingress/Service | 7.9, 0.2, 0.6 |
+| ID | Status | Task | Deliverable | Depends on |
+|---|---|---|---|---|
+| 7.1 | Done | Choose frontend framework and set up project (Vite + React + TypeScript) | Clean white conversational SPA in `ui/` | — |
+| 7.2 | Done | Implement drag-and-drop / file-selection upload UI | Drag-and-drop on Upload page and directly inside Chat composer (`ui/src/App.tsx`) | 2.10, 7.1 |
+| 7.3 | Done | Show per-file upload status (accepted, duplicate, indexing, needs review, rejected) | Live polling toast strip & queue with real-time status badges | 7.2, 2.8 |
+| 7.4 | Done | Implement conversational question/answer interface with persistent sessions | Multi-turn chat persisted in PostgreSQL (`003_add_chat_sessions.sql`), sidebar history, rename/delete | 6.12, 7.1 |
+| 7.5 | Done | Render citations as clickable links resolved to filename, page/sheet, source, and date | Inline `[S#]` citation pills + expandable Sources tray opening highlighted Chunk Inspector | 7.4 |
+| 7.6 | Done | Add metadata & folder filter controls (folder, document type, tags, excerpt count) | Chat Filters bar, Hybrid Search filters, and folder-scoped retrieval (`004_add_folders.sql`) | 7.4, 4.6 |
+| 7.7 | Done | Implement document browser with Knowledge Base folders, status, provenance & summaries | Folder CRUD, drag-to-move documents, inline folder selector, Chunk Inspector, & Summarize modal | 1.5, 7.1 |
+| 7.8 | Deferred | Implement polling worker status dashboard (last run, documents processed, errors) | Deferred while email polling is on halt (`GET /api/v1/polling/status` backend ready) | 5.13, 7.1 |
+| 7.9 | Done | Build and containerize frontend | Multi-stage `ui/Dockerfile` (Node 20 → unprivileged NGINX reverse proxy) | 7.1–7.7 |
+| 7.10 | Done | Package Web UI into Helm chart (`templates/ui-deployment.yaml`, `ui-service.yaml`, `ingress.yaml`) | `ui-deployment.yaml`, `ui-service.yaml`, `ingress.yaml` in `charts/durag` | 7.9, 0.2, 0.6 |
 
-**Exit criteria:** A user can open the UI deployed via Helm, upload a document, wait for indexing, ask a question, and receive a cited answer.
+**Exit criteria:** ✅ A user can open the white conversational UI deployed via Helm, create folders, upload documents, wait for live indexing, chat with multi-turn memory, review saved sessions, and click verified citations.
 
 ---
 
@@ -247,32 +247,45 @@ charts/durag/
 ├── files/
 │   └── migrations/
 │       ├── 001_initial_schema.sql   # PostgreSQL metadata registry schema & pgvector HNSW/tsvector indexes
-│       └── 002_add_parsed_status.sql # Adds 'parsed' lifecycle status between 'processing' and 'indexed'
+│       ├── 002_add_parsed_status.sql # Adds 'parsed' lifecycle status between 'processing' and 'indexed'
+│       ├── 003_add_chat_sessions.sql # Persistent conversational chat sessions and message history
+│       └── 004_add_folders.sql      # Knowledge Base folders and documents.folder_id organization
 ├── templates/
 │   ├── _helpers.tpl                 # Standard labels, naming helpers, and secret resolution helpers
 │   ├── serviceaccount.yaml          # Dedicated durag ServiceAccount
 │   ├── resourcequota.yaml           # Namespace ResourceQuota definitions
 │   ├── limitrange.yaml              # Namespace container LimitRange defaults
 │   ├── secrets.yaml                 # Helm-managed SOPS-compatible Secret (durag-secrets)
-│   ├── configmap.yaml               # Shared cluster configuration (MinIO, PostgreSQL, NATS, Parser)
+│   ├── configmap.yaml               # Shared cluster configuration (MinIO, PostgreSQL, NATS, Parser, Embedding, LLM)
 │   ├── db-migrations-configmap.yaml # Bundles files/migrations/*.sql for the migration Job
 │   ├── db-migrate-job.yaml          # Helm hook (weight 0): idempotent PostgreSQL schema migrations
 │   ├── nats-init-job.yaml           # Helm hook (weight 1): durable NATS JetStream stream setup
 │   ├── minio-provision-job.yaml     # Helm hook (weight 2): bucket, versioning, IAM, and notifications
-│   ├── ingestion-deployment.yaml    # Ingestion Service FastAPI Deployment (Phase 2)
-│   ├── ingestion-service.yaml       # Ingestion ClusterIP Service (port 8000, Phase 2)
+│   ├── ingestion-deployment.yaml    # Ingestion & Folder/Search FastAPI Deployment (Phase 2/4/7)
+│   ├── ingestion-service.yaml       # Ingestion ClusterIP Service (port 8000)
 │   ├── event-consumer-deployment.yaml # Idempotent NATS JetStream Event Consumer & Parser/Embedder Worker (Phases 2–4)
 │   ├── embedding-deployment.yaml    # Dedicated ONNX Embedding Model Deployment (Phase 4.9)
 │   ├── embedding-service.yaml       # Embedding ClusterIP Service (port 8002, Phase 4.9)
 │   ├── embedding-cache-pvc.yaml     # Optional PVC for ONNX embedding model cache (Phase 4.9)
 │   ├── parser-cache-pvc.yaml        # Optional PVC for Docling ML model cache (Phase 3.9)
+│   ├── polling-worker.yaml          # Optional Email Polling CronJob/Deployment (Phase 5, disabled by default)
+│   ├── ollama-pvc.yaml              # PVC for cached Ollama models (Phase 6.1)
+│   ├── ollama-deployment.yaml       # Local Ollama Deployment with pull-model initContainer (Phase 6.1)
+│   ├── ollama-service.yaml          # Ollama ClusterIP Service (port 11434, Phase 6.1)
+│   ├── query-deployment.yaml        # RAG Query, Chat Sessions & Summarization Deployment (Phase 6.12)
+│   ├── query-service.yaml           # Query ClusterIP Service (port 8001, Phase 6.12)
+│   ├── ui-deployment.yaml           # Conversational Web UI NGINX Deployment (Phase 7.10)
+│   ├── ui-service.yaml              # Web UI ClusterIP Service (port 3000, Phase 7.10)
+│   ├── ingress.yaml                 # Optional Ingress routing UI, Query, and Ingestion APIs (Phase 7.10)
 │   ├── backup-pvc.yaml              # Backup PVC + one-time WaitForFirstConsumer init Job (Phase 1)
 │   ├── backup-cronjobs.yaml         # Daily PostgreSQL pg_dump & MinIO mc mirror CronJobs (Phase 1)
 │   ├── tests/
 │   │   ├── test-pgvector.yaml       # Helm test: pgvector HNSW + tsvector hybrid query verification
 │   │   ├── test-ingestion-e2e.yaml  # Helm test: durag import -> MinIO -> NATS -> parse -> quality gate -> PG E2E
-│   │   └── test-hybrid-search-e2e.yaml # Helm test: ONNX embedding, semantic+keyword hybrid search, filters & reindex E2E
-│   └── ... (Phase 5–8 templates: polling-worker, query, ui, ingress, networkpolicies, servicemonitors)
+│   │   ├── test-hybrid-search-e2e.yaml # Helm test: ONNX embedding, semantic+keyword hybrid search, filters & reindex E2E
+│   │   ├── test-polling-e2e.yaml    # Helm test: IMAP polling -> provenance -> checkpoint E2E
+│   │   └── test-query-e2e.yaml      # Helm test: live Ollama `durag ask`, cited answer & abstention E2E
+│   └── ... (Phase 8 templates: networkpolicies, servicemonitors, reconciliation-cronjob)
 ```
 
 ### Dependency management (`Chart.yaml`)
@@ -313,7 +326,7 @@ helm test durag -n durag --logs
 
 # Package locally or install published OCI release (GHCR)
 helm package ./charts/durag --destination ./dist/
-helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.5.0 -n durag -f ./charts/durag/values-local.yaml
+helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.6.0 -n durag -f ./charts/durag/values-local.yaml
 ```
 
 ---

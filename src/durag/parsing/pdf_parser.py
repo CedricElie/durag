@@ -133,21 +133,34 @@ class PdfParser(DocumentParser):
         page_count = 0
         empty_pages = 0
 
-        # 1. Check encryption first via pypdf if available
+        # 1. Check encryption first via pypdf if available.
+        # Many real-world PDFs (invoices, bank statements, official notices) use an
+        # owner password with an empty user password ("") to restrict editing while
+        # remaining readable without credentials; unlock those automatically.
+        owner_password_unlocked = False
         try:
             from pypdf import PdfReader
 
             reader = PdfReader(io.BytesIO(data))
             if reader.is_encrypted:
-                return ParsedDocument(
-                    document_type="pdf",
-                    parser_name=self.name,
-                    parser_version=self.version,
-                    page_count=0,
-                    is_encrypted=True,
-                    confidence=0.0,
-                    warnings=["PDF is encrypted and cannot be extracted without decryption."],
-                )
+                decrypted = 0
+                try:
+                    decrypted = int(reader.decrypt(""))
+                except Exception:
+                    decrypted = 0
+                if not decrypted:
+                    return ParsedDocument(
+                        document_type="pdf",
+                        parser_name=self.name,
+                        parser_version=self.version,
+                        page_count=0,
+                        is_encrypted=True,
+                        confidence=0.0,
+                        warnings=[
+                            "PDF requires a user password to open and cannot be extracted."
+                        ],
+                    )
+                owner_password_unlocked = True
             page_count = len(reader.pages)
         except ImportError:
             reader = None
@@ -162,64 +175,87 @@ class PdfParser(DocumentParser):
                 warnings=[f"PDF structure error: {exc}"],
             )
 
-        # 2. Extract page text and tables via pdfplumber when installed
-        try:
-            import pdfplumber
+        # 2. Extract page text (and tables for small/medium PDFs).
+        # For large PDFs (> 5 MB or > 40 pages), pdfplumber's full pdfminer layout graph
+        # can consume hundreds of MB of RAM; use pypdf's streaming text extractor instead.
+        use_fast_pypdf = reader is not None and (
+            len(data) > 5 * 1024 * 1024 or page_count > 40
+        )
+        extraction_engine = "pypdf-fast" if use_fast_pypdf else "pdfplumber"
 
-            with pdfplumber.open(io.BytesIO(data)) as pdf:
-                page_count = len(pdf.pages)
-                for idx, page in enumerate(pdf.pages, start=1):
-                    text = (page.extract_text() or "").strip()
-                    tables = page.extract_tables() or []
-                    if not text and not tables:
-                        empty_pages += 1
-                        continue
-                    page_els, current_heading = _extract_page_elements(
-                        text, idx, current_heading, tables=tables
-                    )
-                    elements.extend(page_els)
-        except ImportError:
-            if reader is not None:
-                for idx, page in enumerate(reader.pages, start=1):
-                    text = (page.extract_text() or "").strip()
-                    if not text:
-                        empty_pages += 1
-                        continue
-                    page_els, current_heading = _extract_page_elements(
-                        text, idx, current_heading
-                    )
-                    elements.extend(page_els)
-            else:
-                pages, is_encrypted = _stdlib_pdf_fallback(data)
-                if is_encrypted:
-                    return ParsedDocument(
-                        document_type="pdf",
-                        parser_name=self.name,
-                        parser_version=self.version,
-                        page_count=0,
-                        is_encrypted=True,
-                        confidence=0.0,
-                        warnings=["PDF is encrypted and cannot be extracted."],
-                    )
-                page_count = len(pages)
-                for idx, text in enumerate(pages, start=1):
-                    if not text.strip():
-                        empty_pages += 1
-                        continue
-                    page_els, current_heading = _extract_page_elements(
-                        text, idx, current_heading
-                    )
-                    elements.extend(page_els)
-        except Exception as exc:
-            warnings.append(f"PDF extraction failed: {exc}")
-            return ParsedDocument(
-                document_type="pdf",
-                parser_name=self.name,
-                parser_version=self.version,
-                page_count=page_count,
-                confidence=0.0,
-                warnings=warnings,
-            )
+        if use_fast_pypdf and reader is not None:
+            for idx, page in enumerate(reader.pages, start=1):
+                text = (page.extract_text() or "").strip()
+                if not text:
+                    empty_pages += 1
+                    continue
+                page_els, current_heading = _extract_page_elements(
+                    text, idx, current_heading
+                )
+                elements.extend(page_els)
+        else:
+            try:
+                import pdfplumber
+
+                with pdfplumber.open(io.BytesIO(data), password="") as pdf:
+                    page_count = len(pdf.pages)
+                    for idx, page in enumerate(pdf.pages, start=1):
+                        try:
+                            text = (page.extract_text() or "").strip()
+                            tables = page.extract_tables() or []
+                        finally:
+                            page.flush_cache()
+                        if not text and not tables:
+                            empty_pages += 1
+                            continue
+                        page_els, current_heading = _extract_page_elements(
+                            text, idx, current_heading, tables=tables
+                        )
+                        elements.extend(page_els)
+            except ImportError:
+                if reader is not None:
+                    extraction_engine = "pypdf"
+                    for idx, page in enumerate(reader.pages, start=1):
+                        text = (page.extract_text() or "").strip()
+                        if not text:
+                            empty_pages += 1
+                            continue
+                        page_els, current_heading = _extract_page_elements(
+                            text, idx, current_heading
+                        )
+                        elements.extend(page_els)
+                else:
+                    extraction_engine = "stdlib-fallback"
+                    pages, is_encrypted = _stdlib_pdf_fallback(data)
+                    if is_encrypted:
+                        return ParsedDocument(
+                            document_type="pdf",
+                            parser_name=self.name,
+                            parser_version=self.version,
+                            page_count=0,
+                            is_encrypted=True,
+                            confidence=0.0,
+                            warnings=["PDF is encrypted and cannot be extracted."],
+                        )
+                    page_count = len(pages)
+                    for idx, text in enumerate(pages, start=1):
+                        if not text.strip():
+                            empty_pages += 1
+                            continue
+                        page_els, current_heading = _extract_page_elements(
+                            text, idx, current_heading
+                        )
+                        elements.extend(page_els)
+            except Exception as exc:
+                warnings.append(f"PDF extraction failed: {exc}")
+                return ParsedDocument(
+                    document_type="pdf",
+                    parser_name=self.name,
+                    parser_version=self.version,
+                    page_count=page_count,
+                    confidence=0.0,
+                    warnings=warnings,
+                )
 
         if page_count == 0:
             confidence = 0.0
@@ -242,5 +278,10 @@ class PdfParser(DocumentParser):
             is_encrypted=False,
             confidence=confidence,
             warnings=warnings,
-            metadata={"filename": filename, "empty_pages": empty_pages},
+            metadata={
+                "filename": filename,
+                "empty_pages": empty_pages,
+                "owner_password_unlocked": owner_password_unlocked,
+                "extraction_engine": extraction_engine,
+            },
         )

@@ -1,0 +1,227 @@
+{{- if and .Values.ingestion.enabled .Values.consumer.enabled .Values.embedding.enabled }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "durag.fullname" . }}-test-polling-e2e
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test-polling-e2e
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ include "durag.serviceAccountName" . }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+  containers:
+    - name: test-polling-e2e
+      image: "{{ .Values.ingestion.image.repository }}:{{ .Values.ingestion.image.tag | default .Chart.AppVersion }}"
+      imagePullPolicy: {{ .Values.ingestion.image.pullPolicy | default "IfNotPresent" }}
+      envFrom:
+        - configMapRef:
+            name: {{ include "durag.fullname" . }}-config
+      env:
+        - name: DURAG_API_URL
+          value: "http://{{ include "durag.fullname" . }}-ingestion:{{ .Values.ingestion.service.port | default 8000 }}"
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.postgresSecretName" . }}
+              key: password
+        {{- if and .Values.secrets.enabled .Values.secrets.minio.appAccessKey }}
+        - name: MINIO_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.fullname" . }}-secrets
+              key: MINIO_APP_ACCESS_KEY
+        - name: MINIO_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.fullname" . }}-secrets
+              key: MINIO_APP_SECRET_KEY
+        {{- else }}
+        - name: MINIO_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.minioSecretName" . }}
+              key: rootUser
+        - name: MINIO_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.minioSecretName" . }}
+              key: rootPassword
+        {{- end }}
+      command:
+        - /opt/venv/bin/python
+        - -c
+        - |
+          import io, json, os, socketserver, subprocess, threading, time, uuid
+          from email.message import EmailMessage as MimeEmail
+          import docx, httpx, psycopg
+
+          api_url = os.environ["DURAG_API_URL"]
+          token = uuid.uuid4().hex[:10]
+          secret_body = f"CONFIDENTIAL_BODY_DO_NOT_STORE_{token}"
+
+          # Build a real DOCX attachment in memory
+          d = docx.Document()
+          d.add_heading("Email Attachment Incident Brief", level=1)
+          d.add_paragraph(f"Email-delivered attachment {token}: Kafka consumer lag spiked after broker restart.")
+          buf = io.BytesIO()
+          d.save(buf)
+          docx_bytes = buf.getvalue()
+
+          mime = MimeEmail()
+          mime["From"] = "oncall@ops.example.com"
+          mime["To"] = "durag@ops.example.com"
+          mime["Subject"] = f"Weekly Ops Brief {token}"
+          mime["Date"] = "Mon, 21 Dec 2026 17:00:00 +0000"
+          mime["Message-ID"] = f"<msg-{token}@ops.example.com>"
+          mime.set_content(secret_body)
+          mime.add_attachment(
+              docx_bytes,
+              maintype="application",
+              subtype="vnd.openxmlformats-officedocument.wordprocessingml.document",
+              filename=f"ops-brief-{token}.docx",
+          )
+          mime.add_attachment(b"ignored text note", maintype="text", subtype="plain", filename="signature.txt")
+          raw_rfc822 = mime.as_bytes()
+
+          mailbox = {101: raw_rfc822}
+
+          class MiniImapHandler(socketserver.StreamRequestHandler):
+              def handle(self):
+                  self.wfile.write(b"* OK [CAPABILITY IMAP4rev1] durag test IMAP ready\r\n")
+                  self.wfile.flush()
+                  while True:
+                      line = self.rfile.readline()
+                      if not line:
+                          break
+                      parts = line.decode("utf-8", errors="replace").strip().split(" ", 2)
+                      if len(parts) < 2:
+                          continue
+                      tag, cmd = parts[0], parts[1].upper()
+                      rest = parts[2] if len(parts) > 2 else ""
+                      if cmd == "CAPABILITY":
+                          self.wfile.write(b"* CAPABILITY IMAP4rev1\r\n" + f"{tag} OK CAPABILITY completed\r\n".encode())
+                      elif cmd == "LOGIN":
+                          self.wfile.write(f"{tag} OK LOGIN completed\r\n".encode())
+                      elif cmd in ("SELECT", "EXAMINE"):
+                          self.wfile.write(f"* {len(mailbox)} EXISTS\r\n{tag} OK [READ-ONLY] SELECT completed\r\n".encode())
+                      elif cmd == "UID":
+                          sub = rest.split(" ", 1)
+                          sub_cmd = sub[0].upper()
+                          sub_arg = sub[1] if len(sub) > 1 else ""
+                          if sub_cmd == "SEARCH":
+                              uids = " ".join(str(u) for u in sorted(mailbox.keys()))
+                              self.wfile.write(f"* SEARCH {uids}\r\n{tag} OK UID SEARCH completed\r\n".encode())
+                          elif sub_cmd == "FETCH":
+                              uid = int(sub_arg.split(" ", 1)[0])
+                              payload = mailbox[uid]
+                              header = b"* 1 FETCH (UID " + str(uid).encode() + b" RFC822 {" + str(len(payload)).encode() + b"}\r\n"
+                              self.wfile.write(header + payload + b")\r\n" + f"{tag} OK UID FETCH completed\r\n".encode())
+                      elif cmd == "LOGOUT":
+                          self.wfile.write(b"* BYE logging out\r\n" + f"{tag} OK LOGOUT completed\r\n".encode())
+                          self.wfile.flush()
+                          break
+                      else:
+                          self.wfile.write(f"{tag} OK {cmd}\r\n".encode())
+                      self.wfile.flush()
+
+          class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+              allow_reuse_address = True
+
+          server = ThreadedTCPServer(("127.0.0.1", 0), MiniImapHandler)
+          port = server.server_address[1]
+          t = threading.Thread(target=server.serve_forever, daemon=True)
+          t.start()
+
+          env = dict(os.environ)
+          env.update({
+              "IMAP_HOST": "127.0.0.1",
+              "IMAP_PORT": str(port),
+              "IMAP_USE_SSL": "false",
+              "IMAP_USERNAME": f"tester-{token}",
+              "IMAP_PASSWORD": "test-password",
+              "IMAP_FOLDER": "INBOX",
+          })
+          account_id = f"tester-{token}@127.0.0.1/INBOX"
+
+          try:
+              print("[*] 1. Running `durag poll --provider imap --now --json` (backfill)...")
+              r1 = subprocess.run(["durag", "poll", "--provider", "imap", "--now", "--json"], env=env, capture_output=True, text=True, check=True)
+              s1 = json.loads(r1.stdout)[0]
+              assert s1["status"] == "ok" and s1["mode"] == "backfill", s1
+              assert s1["messages_seen"] == 1 and s1["attachments_accepted"] == 1 and s1["cursor_value"] == "101", s1
+              print(f"[+] Backfill poll accepted 1 DOCX attachment and persisted cursor={s1['cursor_value']}.")
+
+              print("[*] 2. Running second `durag poll --provider imap --now --json` (incremental)...")
+              r2 = subprocess.run(["durag", "poll", "--provider", "imap", "--now", "--json"], env=env, capture_output=True, text=True, check=True)
+              s2 = json.loads(r2.stdout)[0]
+              assert s2["status"] == "ok" and s2["mode"] == "incremental" and s2["messages_seen"] == 0, s2
+              print("[+] Incremental poll skipped already-synced UID 101.")
+
+              # Verify polling status API exposes checkpoint
+              st = httpx.get(f"{api_url}/api/v1/polling/status", timeout=10.0)
+              st.raise_for_status()
+              cps = [c for c in st.json()["checkpoints"] if c["account_id"] == account_id]
+              assert len(cps) == 1 and cps[0]["cursor_value"] == "101", cps
+              print("[+] /api/v1/polling/status verified checkpoint.")
+
+              dsn = (
+                  f"host={os.environ['POSTGRES_HOST']} port={os.environ['POSTGRES_PORT']} "
+                  f"dbname={os.environ['POSTGRES_DB']} user={os.environ['POSTGRES_USER']} "
+                  f"password={os.environ['POSTGRES_PASSWORD']}"
+              )
+              # Wait for event consumer + embedding service to index the email attachment
+              doc_id, obj_key = None, None
+              for _ in range(35):
+                  with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+                      cur.execute(
+                          """
+                          SELECT d.id, d.object_key, d.status, p.provider, p.message_id, p.subject, p.sender
+                          FROM documents d
+                          JOIN document_provenance p ON p.document_id = d.id
+                          WHERE p.message_id = %s
+                          LIMIT 1
+                          """,
+                          (f"<msg-{token}@ops.example.com>",),
+                      )
+                      row = cur.fetchone()
+                      if row and row[2] == "indexed":
+                          doc_id, obj_key = str(row[0]), row[1]
+                          assert row[3] == "imap" and row[5] == f"Weekly Ops Brief {token}" and row[6] == "oncall@ops.example.com", row
+                          break
+                  time.sleep(1)
+              assert doc_id is not None, "Email attachment did not reach indexed status"
+
+              # Ensure email body was NEVER persisted in chunks
+              chunks_resp = httpx.get(f"{api_url}/api/v1/documents/{doc_id}/chunks", timeout=10.0).json()
+              assert chunks_resp["chunk_count"] >= 1, chunks_resp
+              all_text = " ".join(c["content"] for c in chunks_resp["chunks"])
+              assert "Kafka consumer lag" in all_text, all_text
+              assert secret_body not in all_text, "Email body must never be persisted!"
+              print("[+] Email attachment indexed with full email provenance and zero body leakage!")
+
+              # Clean up test data
+              with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+                  cur.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+                  cur.execute("DELETE FROM ingestion_events WHERE object_key = %s", (obj_key,))
+                  cur.execute("DELETE FROM sync_checkpoints WHERE provider = 'imap' AND account_id = %s", (account_id,))
+                  conn.commit()
+              print("[+] Phase 5 E2E email polling test (IMAP -> ingest -> MinIO -> NATS -> index -> provenance -> checkpoint) PASSED!")
+          finally:
+              server.shutdown()
+              server.server_close()
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "128Mi"
+        limits:
+          cpu: "250m"
+          memory: "256Mi"
+{{- end }}

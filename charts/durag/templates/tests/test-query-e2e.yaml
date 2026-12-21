@@ -1,0 +1,177 @@
+{{- if .Values.query.enabled }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "durag.fullname" . }}-test-query-e2e
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "durag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: query-e2e-test
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  serviceAccountName: {{ include "durag.serviceAccountName" . }}
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+  containers:
+    - name: query-e2e
+      image: "{{ .Values.query.image.repository }}:{{ .Values.query.image.tag | default .Chart.AppVersion }}"
+      imagePullPolicy: {{ .Values.query.image.pullPolicy | default "IfNotPresent" }}
+      envFrom:
+        - configMapRef:
+            name: {{ include "durag.fullname" . }}-config
+      env:
+        - name: DURAG_API_URL
+          value: "http://{{ include "durag.fullname" . }}-ingestion:{{ .Values.ingestion.service.port | default 8000 }}"
+        - name: DURAG_QUERY_API_URL
+          value: "http://{{ include "durag.fullname" . }}-query:{{ .Values.query.service.port | default 8001 }}"
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "durag.postgresSecretName" . }}
+              key: password
+      command:
+        - /bin/sh
+        - -ce
+        - |
+          python - <<'PY'
+          import io, json, os, subprocess, tempfile, time, uuid, zipfile
+          import httpx, psycopg
+
+          api_url = os.environ["DURAG_API_URL"]
+          query_url = os.environ["DURAG_QUERY_API_URL"]
+          dsn = (
+              f"host={os.environ['POSTGRES_HOST']} port={os.environ['POSTGRES_PORT']} "
+              f"dbname={os.environ['POSTGRES_DB']} user={os.environ['POSTGRES_USER']} "
+              f"password={os.environ['POSTGRES_PASSWORD']}"
+          )
+
+          print("[*] 1. Checking Query Service status & Ollama readiness...")
+          st = httpx.get(f"{query_url}/api/v1/query/status", timeout=15.0)
+          st.raise_for_status()
+          status_data = st.json()
+          print(f"[+] Query status: backend={status_data['llm_backend']} model={status_data['llm_model']} ready={status_data['llm_ready']}")
+          assert status_data["llm_ready"], f"LLM backend not ready: {status_data}"
+
+          nonce = uuid.uuid4().hex[:8]
+          tag = f"p6-e2e-{nonce}"
+          filename = f"october-outage-{nonce}.docx"
+
+          def make_docx(heading: str, body: str) -> bytes:
+              doc_xml = (
+                  '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                  '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+                  f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>{heading}</w:t></w:r></w:p>'
+                  f'<w:p><w:r><w:t>{body}</w:t></w:r></w:p>'
+                  '</w:body></w:document>'
+              )
+              ct = (
+                  '<?xml version="1.0" encoding="UTF-8"?>'
+                  '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                  '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                  '<Default Extension="xml" ContentType="application/xml"/>'
+                  '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                  '</Types>'
+              )
+              rels = (
+                  '<?xml version="1.0" encoding="UTF-8"?>'
+                  '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                  '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+                  '</Relationships>'
+              )
+              buf = io.BytesIO()
+              with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  zf.writestr("[Content_Types].xml", ct)
+                  zf.writestr("_rels/.rels", rels)
+                  zf.writestr("word/document.xml", doc_xml)
+              return buf.getvalue()
+
+          doc_id = None
+          try:
+              with tempfile.TemporaryDirectory() as tmp:
+                  fpath = os.path.join(tmp, filename)
+                  with open(fpath, "wb") as f:
+                      f.write(
+                          make_docx(
+                              "October Incident Report",
+                              f"Root cause ({nonce}): Primary database connection pool exhaustion triggered by unthrottled nightly analytics export. Remediation raised PgBouncer max_client_conn to 250.",
+                          )
+                      )
+                  print("[*] 2. Importing test incident report via `durag import`...")
+                  out = subprocess.check_output(
+                      ["durag", "import", fpath, "--tags", tag, "--api-url", api_url, "--json"],
+                      text=True,
+                  )
+                  doc_id = json.loads(out)[0]["document_id"]
+
+              print("[*] 3. Waiting for indexing...")
+              deadline = time.time() + 60
+              while time.time() < deadline:
+                  r = httpx.get(f"{api_url}/api/v1/documents/{doc_id}", timeout=10.0)
+                  if r.status_code == 200 and r.json()["status"] == "indexed":
+                      break
+                  time.sleep(1.5)
+              else:
+                  raise RuntimeError("Timed out waiting for document indexing")
+
+              print("[*] 4. Running `durag ask` with tag filter against live Ollama...")
+              ask_out = subprocess.check_output(
+                  [
+                      "durag",
+                      "ask",
+                      f"What was the root cause in the October incident report {nonce}?",
+                      "--tag",
+                      tag,
+                      "--query-url",
+                      query_url,
+                      "--json",
+                  ],
+                  text=True,
+              )
+              ans = json.loads(ask_out)
+              assert not ans["abstained"], f"Unexpected abstention: {ans}"
+              assert ans["citations"], "Expected at least one citation"
+              assert ans["citations"][0]["original_filename"] == filename
+              print(f"[+] Cited answer ({ans['llm_backend']}/{ans['llm_model']}): {ans['answer'][:160]}")
+
+              print("[*] 5. Verifying abstention when filtering for nonexistent tag...")
+              abstain_out = subprocess.check_output(
+                  [
+                      "durag",
+                      "ask",
+                      "What is the boiling point of liquid helium on Triton?",
+                      "--tag",
+                      f"nonexistent-{nonce}",
+                      "--query-url",
+                      query_url,
+                      "--json",
+                  ],
+                  text=True,
+              )
+              abstain = json.loads(abstain_out)
+              assert abstain["abstained"] is True, f"Expected abstention: {abstain}"
+              print("[+] Abstention on missing evidence verified.")
+              print("[+] Phase 6 E2E RAG query test (Ollama + Query Service + citations + abstention) PASSED!")
+          finally:
+              if doc_id:
+                  with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+                      cur.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+                      conn.commit()
+          PY
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+      resources:
+        requests:
+          cpu: "100m"
+          memory: "128Mi"
+        limits:
+          cpu: "500m"
+          memory: "256Mi"
+{{- end }}

@@ -217,28 +217,30 @@ durag --version
 
 *Expected output:*
 ```text
-durag 0.5.0
+durag 0.6.0
 ```
 
-### 4.2 Build the Multi-Stage Docker Image
-Build the container image using the project's production `Dockerfile`:
+### 4.2 Build the Multi-Stage Docker Images (Backend & Web UI)
+Build both the Python backend image (`Dockerfile`) and the React/NGINX Web UI image (`ui/Dockerfile`):
 
 ```bash
-docker build -t localhost:5001/durag:0.5.0 .
+docker build -t localhost:5001/durag:0.6.0 .
+docker build -t localhost:5001/durag-ui:0.6.0 ./ui
 ```
 
-### 4.3 Push Image to Local Registry
-Push the built image to the local `kind-registry`:
+### 4.3 Push Images to Local Registry
+Push both images to the local `kind-registry`:
 
 ```bash
-docker push localhost:5001/durag:0.5.0
+docker push localhost:5001/durag:0.6.0
+docker push localhost:5001/durag-ui:0.6.0
 ```
 
 *Expected output:*
 ```text
 The push refers to repository [localhost:5001/durag]
 ...
-0.5.0: digest: sha256:... size: 856
+0.6.0: digest: sha256:... size: 856
 ```
 
 ---
@@ -295,7 +297,7 @@ Or deploy directly from the published GHCR OCI chart:
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 0.5.0 \
+  --version 0.6.0 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \
@@ -399,7 +401,7 @@ helm list -n durag
 ```
 
 ### 6.2 Inspect Deployed Workloads, Storage, and Quotas
-Verify pods across the `compute` (`durag-embedding`, `durag-ingestion`, `durag-event-consumer`) and `storage` (`durag-minio`, `durag-postgresql-0`, `durag-nats-0`) worker nodes, bound PVCs, daily backup CronJobs, and namespace quotas:
+Verify pods across the `compute` (`durag-embedding`, `durag-event-consumer`, `durag-ingestion`, `durag-ollama`, `durag-query`, `durag-ui`) and `storage` (`durag-minio`, `durag-postgresql-0`, `durag-nats-0`) worker nodes, bound PVCs, daily backup CronJobs, and namespace quotas:
 
 ```bash
 kubectl get pods,pvc,svc,cronjob,resourcequota -n durag -o wide
@@ -413,13 +415,17 @@ pod/durag-event-consumer-...           1/1     Running   durag-local-worker
 pod/durag-ingestion-...                1/1     Running   durag-local-worker
 pod/durag-minio-...                    1/1     Running   durag-local-worker2
 pod/durag-nats-0                       2/2     Running   durag-local-worker2
+pod/durag-ollama-...                   1/1     Running   durag-local-worker
 pod/durag-postgresql-0                 1/1     Running   durag-local-worker2
+pod/durag-query-...                    1/1     Running   durag-local-worker
+pod/durag-ui-...                       1/1     Running   durag-local-worker
 
 NAME                                               STATUS   CAPACITY
 persistentvolumeclaim/data-durag-postgresql-0      Bound    5Gi
 persistentvolumeclaim/durag-backups                Bound    10Gi
 persistentvolumeclaim/durag-minio                  Bound    10Gi
 persistentvolumeclaim/durag-nats-js-durag-nats-0   Bound    2Gi
+persistentvolumeclaim/durag-ollama-models          Bound    5Gi
 
 NAME                                  SCHEDULE
 cronjob.batch/durag-backup-minio      30 2 * * *
@@ -427,7 +433,7 @@ cronjob.batch/durag-backup-postgres   0 2 * * *
 ```
 
 ### 6.3 Run the Built-In Helm Verification Test Suite
-Run the chart's automated in-cluster test pods (`durag-test-pgvector`, `durag-test-ingestion-e2e`, and `durag-test-hybrid-search-e2e`) to verify `pgvector` HNSW indexing, `durag import`, parsing/quality gating, ONNX embeddings, hybrid search with filters, and `durag reindex`:
+Run all 5 automated in-cluster test pods (`durag-test-pgvector`, `durag-test-ingestion-e2e`, `durag-test-hybrid-search-e2e`, `durag-test-polling-e2e`, and `durag-test-query-e2e`):
 
 ```bash
 helm test durag -n durag --logs
@@ -441,18 +447,31 @@ TEST SUITE:     durag-test-ingestion-e2e
 Phase:          Succeeded
 TEST SUITE:     durag-test-pgvector
 Phase:          Succeeded
+TEST SUITE:     durag-test-polling-e2e
+Phase:          Succeeded
+TEST SUITE:     durag-test-query-e2e
+Phase:          Succeeded
 ```
 
-### 6.4 Import, Search, and Reindex Documents via CLI
-Forward the Ingestion & Search API port locally and test importing and hybrid searching:
+### 6.4 Open the Web UI & Ask Questions
+Forward the Web UI service locally and open **http://localhost:3000** in your browser to chat with saved sessions, organize documents into Knowledge Base folders, drop PDF/DOCX/XLSX files, and inspect clickable source citations:
 
 ```bash
-# Terminal 1: expose Ingestion & Search API locally
-kubectl port-forward -n durag svc/durag-ingestion 8000:8000
+kubectl port-forward -n durag svc/durag-ui 3000:3000
+```
 
-# Terminal 2: import document(s) and run hybrid search via CLI
+### 6.5 Import, Search, Ask, and Reindex Documents via CLI
+Forward the Ingestion/Search API (`8000`) and Query API (`8001`) locally to use the CLI directly:
+
+```bash
+# Terminal 1: expose APIs locally
+kubectl port-forward -n durag svc/durag-ingestion 8000:8000
+kubectl port-forward -n durag svc/durag-query 8001:8001
+
+# Terminal 2: import document(s), hybrid search, and ask grounded questions via CLI
 durag import report.pdf --tags ops,incident
 durag search "root cause incident report" --top-k 5 --tag incident
+durag ask "What was the root cause in the incident report?" --tag incident
 ```
 
 Inspect the Event Consumer Worker logs to confirm the MinIO event was parsed, embedded, and indexed, or inspect stored chunks via the API:

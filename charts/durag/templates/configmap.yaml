@@ -25,3 +25,12 @@ data:
   DURAG_EMBEDDING_MODEL: {{ .Values.embedding.model | default "sentence-transformers/all-MiniLM-L6-v2" | quote }}
   DURAG_EMBEDDING_DIMENSION: {{ .Values.embedding.dimension | default 384 | quote }}
   DURAG_EMBEDDING_URL: {{ .Values.embedding.url | default (printf "http://%s-embedding:%s" (include "durag.fullname" .) (.Values.embedding.service.port | default 8002 | toString)) | quote }}
+  DURAG_LLM_BACKEND: {{ .Values.query.llmBackend | default "ollama" | quote }}
+  DURAG_LLM_MODEL: {{ .Values.query.llmModel | default .Values.ollama.model | default "qwen2.5:0.5b" | quote }}
+  DURAG_OLLAMA_URL: {{ .Values.ollama.externalUrl | default (printf "http://%s-ollama:%s" (include "durag.fullname" .) (.Values.ollama.service.port | default 11434 | toString)) | quote }}
+  DURAG_LLM_TIMEOUT_SECONDS: {{ .Values.query.llmTimeoutSeconds | default 120 | quote }}
+  DURAG_LLM_NUM_CTX: {{ .Values.query.llmNumCtx | default 4096 | quote }}
+  DURAG_LLM_MAX_CONTEXT_CHARS: {{ .Values.query.maxContextChars | default 6000 | quote }}
+  DURAG_MIN_RETRIEVAL_SCORE: {{ .Values.query.minRetrievalScore | default "0.002" | quote }}
+  DURAG_ALLOW_EXTERNAL_LLM: {{ .Values.query.allowExternalLlm | default false | quote }}
+  DURAG_QUERY_API_URL: {{ printf "http://%s-query:%s" (include "durag.fullname" .) (.Values.query.service.port | default 8001 | toString) | quote }}

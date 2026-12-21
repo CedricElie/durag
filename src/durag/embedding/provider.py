@@ -84,32 +84,40 @@ class HttpEmbeddingProvider(EmbeddingProvider):
         *,
         model_name: str = DEFAULT_EMBEDDING_MODEL,
         dimension: int = DEFAULT_EMBEDDING_DIM,
-        timeout: float = 60.0,
+        timeout: float = 120.0,
+        batch_size: int = 64,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self.model_name = model_name
         self.dimension = dimension
         self._timeout = timeout
+        self._batch_size = max(1, batch_size)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
         import httpx
 
+        vectors: list[list[float]] = []
         with httpx.Client(timeout=self._timeout) as client:
-            resp = client.post(
-                f"{self._base_url}/v1/embeddings",
-                json={"input": texts, "model": self.model_name},
-            )
-            resp.raise_for_status()
-            payload = resp.json()
+            for start in range(0, len(texts), self._batch_size):
+                batch = texts[start : start + self._batch_size]
+                resp = client.post(
+                    f"{self._base_url}/v1/embeddings",
+                    json={"input": batch, "model": self.model_name},
+                )
+                resp.raise_for_status()
+                payload = resp.json()
 
-        items = sorted(payload["data"], key=lambda item: item["index"])
-        vectors = [l2_normalize([float(x) for x in item["embedding"]]) for item in items]
-        if len(vectors) != len(texts):
-            raise RuntimeError(
-                f"Embedding service returned {len(vectors)} vectors for {len(texts)} inputs."
-            )
+                items = sorted(payload["data"], key=lambda item: item["index"])
+                batch_vectors = [
+                    l2_normalize([float(x) for x in item["embedding"]]) for item in items
+                ]
+                if len(batch_vectors) != len(batch):
+                    raise RuntimeError(
+                        f"Embedding service returned {len(batch_vectors)} vectors for {len(batch)} inputs."
+                    )
+                vectors.extend(batch_vectors)
         return vectors
 
 

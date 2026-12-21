@@ -2,7 +2,7 @@
 
 **durag** is a private, long-lived, knowledge base for operational documents. It collects supported PDF, Word, and Excel documents from email attachments and manual uploads, preserves their provenance, and makes them searchable for cited answers and summaries.
 
-> **Status:** In active development — **Phase 0** (Kind bootstrap, Helm scaffolding, CI/validation, SOPS), **Phase 1** (MinIO, PostgreSQL/`pgvector`, NATS JetStream, schema migrations, backups), **Phase 2** (core ingestion service, `durag import` CLI, idempotent NATS event consumer), **Phase 3** (PDF/DOCX/XLSX parsers, pluggable Docling adapter, quality gate, structure-aware chunking), and **Phase 4** (pinned `all-MiniLM-L6-v2` ONNX embedding service, `pgvector` + `tsvector` RRF hybrid search, metadata filters, and `durag reindex`) are complete. Next up: **Phase 5** (email polling worker) or **Phase 6** (RAG query layer & answer generation). Do not commit plaintext credentials or private documents to this repository.
+> **Status:** In active development — **Phase 0** (Kind bootstrap, Helm scaffolding, CI/validation, SOPS), **Phase 1** (MinIO/Silo, PostgreSQL/`pgvector`, NATS JetStream, schema migrations, backups), **Phase 2** (core ingestion service, `durag import` CLI, idempotent NATS event consumer), **Phase 3** (PDF/DOCX/XLSX parsers with owner-locked & large-PDF support, pluggable Docling adapter, quality gate, structure-aware chunking), **Phase 4** (pinned `all-MiniLM-L6-v2` ONNX embedding service, `pgvector` + `tsvector` RRF hybrid search, metadata filters, and `durag reindex`), **Phase 5** (Gmail/Graph/IMAP email polling worker — optional, disabled by default), **Phase 6** (in-cluster Ollama LLM, Query Service, prompt-injection defenses, grounded cited Q&A, uncertainty abstention, hierarchical summarization, and `durag ask`), and **Phase 7** (white conversational Web UI with persistent chat history, Knowledge Base folders, drag-and-drop uploads, chunk inspector, and hybrid search) are complete. Next up: **Phase 8** (production hardening & observability). Do not commit plaintext credentials or private documents to this repository.
 
 ## What it should do
 
@@ -24,11 +24,11 @@
 | Search index | `pgvector` (HNSW cosine) + PostgreSQL `tsvector` GIN with RRF hybrid retrieval & metadata filters |
 | Embeddings | `sentence-transformers/all-MiniLM-L6-v2` (384-dim ONNX via `fastembed`, Helm-deployed `durag-embedding` service) |
 | Event queue | NATS JetStream (file-backed PVC, Helm subchart) |
-| Ingestion, Search & CLI | FastAPI + Uvicorn + Click (`durag import`, `durag search`, `durag reindex`, `durag serve-ingestion`, `durag serve-embedding`, `durag run-consumer`) |
-| Email ingestion | `google-api-python-client` (Gmail), `msal` + `requests` (Microsoft Graph), `imaplib` (generic IMAP) |
-| Parsing | Native local (`pdfplumber`/`pypdf`, `python-docx`, `openpyxl`) + pluggable `Docling` PDF adapter ([evaluation](docs/parser-evaluation.md)) |
-| LLM | Ollama (local default) / OpenAI API (optional) |
-| Orchestration | LlamaIndex (optional) |
+| Ingestion, Query & CLI | FastAPI + Uvicorn + Click (`durag import`, `durag search`, `durag ask`, `durag reindex`, `durag poll`, `durag serve-ingestion`, `durag serve-embedding`, `durag serve-query`, `durag run-consumer`) |
+| Web UI | Vite + React + TypeScript served via unprivileged NGINX (`durag-ui`, conversational chat with persistent sessions, Knowledge Base folders, drag-and-drop uploads, clickable citations) |
+| Email ingestion | `google-api-python-client` (Gmail), `msal` + `httpx` (Microsoft Graph), `imaplib` (generic IMAP) — optional, disabled by default |
+| Parsing | Native local (`pdfplumber`/`pypdf` with empty-password unlock & streaming large-PDF support, `python-docx`, `openpyxl`) + pluggable `Docling` PDF adapter ([evaluation](docs/parser-evaluation.md)) |
+| LLM | Ollama in-cluster (`qwen2.5:1.5b` local / `qwen2.5:3b` prod, PVC model cache) / OpenAI API (opt-in only via `DURAG_ALLOW_EXTERNAL_LLM=true`) |
 | Deployment & Releases | Kubernetes via Helm (`oci://ghcr.io/cedricelie/charts/durag`, SemVer GitHub Releases) |
 
 ## Architecture overview
@@ -78,19 +78,25 @@ helm dependency build ./charts/durag
 # 3. Run fast Tier-1 local validation (Python unit tests + Helm lint/template across all profiles)
 ./scripts/validate.sh
 
-# 4. Build and push the durag container image to the local Kind registry
-docker build -t localhost:5001/durag:0.5.0 .
-docker push localhost:5001/durag:0.5.0
+# 4. Build and push the backend and Web UI container images to the local Kind registry
+docker build -t localhost:5001/durag:0.6.0 .
+docker push localhost:5001/durag:0.6.0
+docker build -t localhost:5001/durag-ui:0.6.0 ./ui
+docker push localhost:5001/durag-ui:0.6.0
 
-# 5. Deploy durag (MinIO, PostgreSQL/pgvector, NATS, Embedding Service, Ingestion/Search API, Event Consumer, Backups)
+# 5. Deploy durag (MinIO/Silo, PostgreSQL/pgvector, NATS, Embedding Service, Ollama LLM, Query Service, Ingestion API, Event Consumer, Web UI, Backups)
 helm upgrade --install durag ./charts/durag \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \
-  --wait
+  --wait \
+  --timeout 10m
 
-# 6. Run live in-cluster Helm verification tests (pgvector HNSW, ingestion/parsing E2E, hybrid search & reindex E2E)
+# 6. Run live in-cluster Helm verification tests (5 suites: pgvector, ingestion/parsing, hybrid search & reindex, email polling, and live Ollama RAG Q&A)
 helm test durag -n durag --logs
+
+# 7. Open the conversational Web UI locally at http://localhost:3000
+kubectl port-forward -n durag svc/durag-ui 3000:3000
 ```
 
 ### Quickstart on Windows (PowerShell)
@@ -107,11 +113,12 @@ Run the end-to-end Kind deployment script from the repository root (compatible w
 .\scripts\deploy-kind.ps1 -SkipBootstrap -DryRun
 ```
 
-### Importing, searching, and reindexing via CLI
+### Importing, searching, asking, and reindexing via CLI
 
 ```bash
-# Forward the Ingestion & Search API port locally
+# Forward the Ingestion/Search API (8000) and Query API (8001) locally
 kubectl port-forward -n durag svc/durag-ingestion 8000:8000
+kubectl port-forward -n durag svc/durag-query 8001:8001
 
 # Import one or more PDF, DOCX, or XLSX files with optional tags
 durag import report.pdf metrics.xlsx --tags ops,incident
@@ -119,6 +126,9 @@ durag import report.pdf metrics.xlsx --tags ops,incident
 # Run hybrid semantic + keyword search with optional metadata filters
 durag search "why did checkout pods enter OOMKilled?" --top-k 5 --tag incident
 durag search "ERR_PG_POOL_EXHAUSTED" --type docx --json
+
+# Ask natural-language questions with grounded inline citations via local Ollama
+durag ask "What was the root cause in the October incident report?" --tag incident
 
 # Rebuild all chunks and vector embeddings from archived MinIO originals
 durag reindex --json
@@ -130,7 +140,7 @@ Each SemVer tag (`vX.Y.Z`) automatically publishes a packaged chart to GitHub Re
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 0.5.0 \
+  --version 0.6.0 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \

@@ -149,7 +149,7 @@ def build_cli() -> Any:
     def info() -> None:
         """Display environment and version information."""
         click.echo(f"durag version: {__version__}")
-        click.echo("Status: Phase 4 hybrid search & embedding index ready")
+        click.echo("Status: Phase 6 RAG Q&A + Phase 7 Web UI ready")
 
     @cli.command(name="import")
     @click.argument("files", nargs=-1, required=True, type=click.Path(path_type=Path))
@@ -254,6 +254,104 @@ def build_cli() -> Any:
 
         app = create_embedding_app()
         uvicorn.run(app, host=host, port=port)
+
+    @cli.command(name="serve-query")
+    @click.option("--host", default="0.0.0.0", show_default=True)
+    @click.option("--port", default=8001, type=int, show_default=True)
+    def serve_query(host: str, port: int) -> None:
+        """Run the durag Phase 6 RAG Query & Answer Generation HTTP Service."""
+        import uvicorn
+
+        from durag.query.api import create_query_app
+
+        app = create_query_app()
+        uvicorn.run(app, host=host, port=port)
+
+    @cli.command(name="ask")
+    @click.argument("question")
+    @click.option("--top-k", default=6, show_default=True, type=int)
+    @click.option("--type", "doc_types", multiple=True, help="Filter by document type (pdf, docx, xlsx).")
+    @click.option("--source", "source_types", multiple=True, help="Filter by source type (cli_import, manual_upload, gmail, ...).")
+    @click.option("--tag", "tags", multiple=True, help="Filter by tag (repeatable or comma-separated).")
+    @click.option("--no-rerank", is_flag=True, default=False, help="Disable passage reranking.")
+    @click.option("--query-url", default=None, help="Query Service API base URL (default: $DURAG_QUERY_API_URL or http://localhost:8001).")
+    @click.option("--direct", is_flag=True, default=False, help="Run RAG query directly against PostgreSQL + Ollama instead of calling the HTTP Query Service.")
+    @click.option("--json", "as_json", is_flag=True, default=False, help="Output structured JSON answer with citations.")
+    def ask_cmd(
+        question: str,
+        top_k: int,
+        doc_types: tuple[str, ...],
+        source_types: tuple[str, ...],
+        tags: tuple[str, ...],
+        no_rerank: bool,
+        query_url: str | None,
+        direct: bool,
+        as_json: bool,
+    ) -> None:
+        """Ask a question and receive a grounded answer with citations (WBS 6.10)."""
+        settings = DuragSettings.from_env()
+        parsed_tags = parse_tags(tags)
+        payload: dict[str, Any] = {
+            "question": question,
+            "top_k": top_k,
+            "document_types": list(doc_types) or None,
+            "source_types": list(source_types) or None,
+            "tags": parsed_tags or None,
+            "use_reranker": not no_rerank,
+        }
+
+        if direct:
+            from durag.query.api import build_default_query_service
+            from durag.storage.postgres_repo import SearchFilters
+
+            query_service, _ = build_default_query_service(settings)
+            ans = query_service.ask(
+                question,
+                top_k=top_k,
+                filters=SearchFilters(
+                    document_types=payload["document_types"],
+                    source_types=payload["source_types"],
+                    tags=payload["tags"],
+                ),
+                use_reranker=not no_rerank,
+            )
+            result_data = ans.to_dict()
+        else:
+            import httpx
+
+            target = f"{(query_url or settings.query_api_url).rstrip('/')}/api/v1/ask"
+            with httpx.Client(timeout=settings.llm_timeout_seconds + 15.0) as client:
+                resp = client.post(target, json=payload)
+                resp.raise_for_status()
+                result_data = resp.json()
+
+        if as_json:
+            click.echo(json.dumps(result_data, indent=2))
+            return
+
+        intent = (result_data.get("query_plan") or {}).get("intent", "narrative")
+        click.echo(
+            f"Answer ({result_data.get('llm_backend')}/{result_data.get('llm_model')}, intent={intent}):"
+        )
+        click.echo(result_data.get("answer", ""))
+        if result_data.get("abstained"):
+            click.echo("\n[Notice: Model abstained due to insufficient/uncertain evidence.]")
+        citations = result_data.get("citations") or []
+        if citations:
+            click.echo("\nCitations:")
+            for c in citations:
+                loc = []
+                if c.get("page_number"):
+                    loc.append(f"p.{c['page_number']}")
+                if c.get("sheet_name"):
+                    loc.append(f"sheet:{c['sheet_name']}")
+                if c.get("section_heading"):
+                    loc.append(c["section_heading"])
+                if c.get("source_type"):
+                    loc.append(f"via {c['source_type']}")
+                loc_str = f" ({', '.join(loc)})" if loc else ""
+                marker = "*" if c.get("referenced_in_answer") else " "
+                click.echo(f" {marker} [{c['source_id']}] {c['original_filename']}{loc_str}")
 
     @cli.command(name="search")
     @click.argument("query")
@@ -391,6 +489,81 @@ def build_cli() -> Any:
 
         if summary.failed > 0:
             sys.exit(1)
+
+    @cli.command(name="poll")
+    @click.option(
+        "--provider",
+        "providers",
+        multiple=True,
+        help="Email provider to poll (gmail, microsoft_graph, imap, or all). Defaults to DURAG_POLL_PROVIDERS.",
+    )
+    @click.option(
+        "--now",
+        is_flag=True,
+        default=True,
+        help="Run an immediate one-shot poll tick.",
+    )
+    @click.option(
+        "--backfill",
+        is_flag=True,
+        default=False,
+        help="Force a full historical backfill scan instead of incremental sync.",
+    )
+    @click.option("--max-messages", default=None, type=int, help="Max messages per page/batch.")
+    @click.option("--json", "as_json", is_flag=True, default=False, help="Output JSON poll summary.")
+    def poll_cmd(
+        providers: tuple[str, ...],
+        now: bool,
+        backfill: bool,
+        max_messages: int | None,
+        as_json: bool,
+    ) -> None:
+        """Run an on-demand email polling sync for configured provider(s) (WBS 5.11)."""
+        from durag.ingestion.api import build_default_service
+        from durag.polling.worker import EmailPollingWorker, build_provider_adapter
+
+        _ = now
+        settings = DuragSettings.from_env()
+        selected = list(providers) if providers else list(settings.poll_providers)
+        if not selected or "all" in [p.lower() for p in selected]:
+            selected = list(settings.poll_providers) or ["imap"]
+
+        ingestion_service, repo = build_default_service(settings)
+        worker = EmailPollingWorker(repo=repo, ingestion_service=ingestion_service)
+        batch_size = max_messages or settings.poll_max_messages
+
+        summaries = []
+        for provider_name in selected:
+            adapter = build_provider_adapter(provider_name, settings)
+            summaries.append(
+                worker.poll_provider(adapter, backfill=backfill, max_messages=batch_size)
+            )
+
+        if as_json:
+            click.echo(json.dumps([s.to_dict() for s in summaries], indent=2))
+        else:
+            for s in summaries:
+                click.echo(
+                    f"[{s.status.upper()}] {s.provider} ({s.account_id}) mode={s.mode} | "
+                    f"messages={s.messages_seen} accepted={s.attachments_accepted} "
+                    f"duplicate={s.attachments_duplicate} rejected={s.attachments_rejected} "
+                    f"failed={s.attachments_failed} cursor={s.cursor_value or '-'}"
+                )
+
+        if any(s.status != "ok" for s in summaries):
+            sys.exit(1)
+
+    @cli.command(name="run-poller")
+    @click.option("--interval", default=None, type=int, help="Poll sleep interval in seconds.")
+    @click.option("--provider", "providers", multiple=True, help="Override configured provider(s).")
+    def run_poller_cmd(interval: int | None, providers: tuple[str, ...]) -> None:
+        """Run the scheduled email polling worker daemon loop (WBS 5.10)."""
+        from durag.polling.worker import run_poller_loop
+
+        run_poller_loop(
+            providers=list(providers) if providers else None,
+            interval_seconds=interval,
+        )
 
     @cli.command(name="run-consumer")
     def run_consumer() -> None:

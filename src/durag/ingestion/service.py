@@ -34,6 +34,7 @@ class IngestionResult:
     detected_mime: str | None = None
     size_bytes: int = 0
     tags: list[str] = field(default_factory=list)
+    folder_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -62,7 +63,13 @@ class IngestionService:
         *,
         source_type: str = "cli_import",
         tags: list[str] | None = None,
+        folder_id: str | None = None,
         uploaded_by: str | None = None,
+        provider: str | None = None,
+        message_id: str | None = None,
+        subject: str | None = None,
+        sender: str | None = None,
+        received_at: datetime | None = None,
         metadata: dict[str, Any] | None = None,
         now: datetime | None = None,
     ) -> IngestionResult:
@@ -98,6 +105,11 @@ class IngestionService:
                 source_type=source_type,
                 original_filename=filename,
                 uploaded_by=uploaded_by,
+                provider=provider,
+                message_id=message_id,
+                subject=subject,
+                sender=sender,
+                received_at=received_at,
                 metadata={**(metadata or {}), "duplicate_of": existing.id, "tags": normalized_tags},
             )
             return IngestionResult(
@@ -114,6 +126,7 @@ class IngestionService:
                 detected_mime=existing.detected_mime,
                 size_bytes=validation.size_bytes,
                 tags=normalized_tags,
+                folder_id=existing.folder_id,
             )
 
         # 2.3 Generate canonical object key: originals/<type>/YYYY/MM/DD/<uuid>_<safe-name>
@@ -126,22 +139,30 @@ class IngestionService:
         )
 
         # 2.4 Record pending metadata + provenance in PostgreSQL BEFORE MinIO write completes
-        self._repo.create_pending_document(
-            document_id=document_id,
-            bucket=self._bucket,
-            object_key=object_key,
-            content_sha256=content_sha256,
-            original_filename=filename,
-            detected_mime=validation.detected_mime,
-            document_type=validation.document_type,
-            size_bytes=validation.size_bytes,
-            tags=normalized_tags,
-        )
+        create_kwargs: dict[str, Any] = {
+            "document_id": document_id,
+            "bucket": self._bucket,
+            "object_key": object_key,
+            "content_sha256": content_sha256,
+            "original_filename": filename,
+            "detected_mime": validation.detected_mime,
+            "document_type": validation.document_type,
+            "size_bytes": validation.size_bytes,
+            "tags": normalized_tags,
+        }
+        if folder_id:
+            create_kwargs["folder_id"] = folder_id
+        self._repo.create_pending_document(**create_kwargs)
         provenance_id = self._repo.record_provenance(
             document_id=document_id,
             source_type=source_type,
             original_filename=filename,
             uploaded_by=uploaded_by,
+            provider=provider,
+            message_id=message_id,
+            subject=subject,
+            sender=sender,
+            received_at=received_at,
             metadata=metadata,
         )
 
@@ -173,4 +194,5 @@ class IngestionService:
             detected_mime=validation.detected_mime,
             size_bytes=validation.size_bytes,
             tags=normalized_tags,
+            folder_id=folder_id,
         )

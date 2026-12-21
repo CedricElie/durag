@@ -20,7 +20,7 @@ param(
     [int]$HttpPort = $(if ($env:HTTP_PORT) { [int]$env:HTTP_PORT } else { 8088 }),
     [ValidateRange(1, 65535)]
     [int]$HttpsPort = $(if ($env:HTTPS_PORT) { [int]$env:HTTPS_PORT } else { 8443 }),
-    [string]$ImageTag = $(if ($env:DURAG_IMAGE_TAG) { $env:DURAG_IMAGE_TAG } else { '0.5.0' }),
+    [string]$ImageTag = $(if ($env:DURAG_IMAGE_TAG) { $env:DURAG_IMAGE_TAG } else { '0.6.0' }),
     [string]$Timeout = '5m',
     [switch]$WithIngress,
     [switch]$SkipBootstrap,
@@ -138,6 +138,15 @@ if ($BuildImage) {
     Invoke-Native -FilePath 'docker' -Arguments @('build', '-t', $ImageRef, $RepoRoot) -ErrorMessage "Docker build failed for $ImageRef"
     Invoke-Native -FilePath 'docker' -Arguments @('push', $ImageRef) -ErrorMessage "Docker push failed for $ImageRef"
     Write-Host "[+] Pushed $ImageRef"
+
+    $UiDir = Join-Path $RepoRoot 'ui'
+    if (Test-Path -LiteralPath (Join-Path $UiDir 'Dockerfile')) {
+        $UiImageRef = "localhost:${RegistryPort}/durag-ui:${ImageTag}"
+        Write-Host "[*] Step 2/5: Building and pushing '$UiImageRef' to local registry..."
+        Invoke-Native -FilePath 'docker' -Arguments @('build', '-t', $UiImageRef, $UiDir) -ErrorMessage "Docker build failed for $UiImageRef"
+        Invoke-Native -FilePath 'docker' -Arguments @('push', $UiImageRef) -ErrorMessage "Docker push failed for $UiImageRef"
+        Write-Host "[+] Pushed $UiImageRef"
+    }
 } else {
     Write-Host '[*] Step 2/5: Skipping local container image build (pass -BuildImage to build and push).'
 }

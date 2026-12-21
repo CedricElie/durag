@@ -194,6 +194,42 @@ class TestParserQualityCorpus(unittest.TestCase):
         self.assertFalse(empty_quality.passed)
         self.assertEqual(empty_quality.recommended_status, "needs_review")
 
+    def test_owner_password_pdf_unlocked_with_empty_user_password(self) -> None:
+        try:
+            from pypdf import PdfReader, PdfWriter
+        except ImportError:
+            self.skipTest("pypdf not installed in bare host environment")
+
+        base_pdf = _build_minimal_pdf(
+            [
+                "MONTHLY STATEMENT",
+                "Owner-restricted invoice PDF with empty user password must still extract cleanly.",
+            ]
+        )
+        writer = PdfWriter()
+        writer.append(PdfReader(io.BytesIO(base_pdf)))
+        writer.encrypt(user_password="", owner_password="bank-owner-secret")
+        buf = io.BytesIO()
+        writer.write(buf)
+
+        parsed = PdfParser().parse(buf.getvalue(), filename="statement.pdf")
+        quality = evaluate_extraction_quality(parsed)
+        self.assertTrue(quality.passed, quality.reasons)
+        self.assertFalse(parsed.is_encrypted)
+        self.assertTrue(parsed.metadata.get("owner_password_unlocked"))
+        combined = " ".join(e.text for e in parsed.elements)
+        self.assertIn("MONTHLY STATEMENT", combined)
+
+        # Genuinely user-password-locked PDF must still be flagged needs_review
+        locked_writer = PdfWriter()
+        locked_writer.append(PdfReader(io.BytesIO(base_pdf)))
+        locked_writer.encrypt(user_password="secret-user-pass", owner_password="owner-secret")
+        locked_buf = io.BytesIO()
+        locked_writer.write(locked_buf)
+        locked_parsed = PdfParser().parse(locked_buf.getvalue(), filename="user-locked.pdf")
+        self.assertTrue(locked_parsed.is_encrypted)
+        self.assertFalse(evaluate_extraction_quality(locked_parsed).passed)
+
     def test_docx_parser_preserves_heading_hierarchy_and_tables(self) -> None:
         parsed = DocxParser().parse(_build_corpus_docx(), filename="runbook.docx")
         quality = evaluate_extraction_quality(parsed)

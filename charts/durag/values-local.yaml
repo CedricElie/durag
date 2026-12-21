@@ -138,10 +138,10 @@ consumer:
   resources:
     requests:
       cpu: "100m"
-      memory: "192Mi"
+      memory: "256Mi"
     limits:
       cpu: "500m"
-      memory: "512Mi"
+      memory: "1Gi"
   nodeSelector:
     durag.io/node-type: "compute"
 
@@ -169,6 +169,73 @@ embedding:
     limits:
       cpu: "1"
       memory: "1Gi"
+  nodeSelector:
+    durag.io/node-type: "compute"
+
+# Phase 6 — Local autonomous Ollama (qwen2.5:1.5b for fluent natural-language RAG on 8 GiB host) + Query Service
+ollama:
+  enabled: true
+  model: "qwen2.5:1.5b"
+  pullModelOnStart: true
+  numParallel: 1
+  keepAlive: "5m"
+  persistence:
+    enabled: true
+    size: "5Gi"
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "2"
+      memory: "2Gi"
+  nodeSelector:
+    durag.io/node-type: "compute"
+
+query:
+  enabled: true
+  replicaCount: 1
+  llmBackend: "ollama"
+  llmModel: "qwen2.5:1.5b"
+  llmTimeoutSeconds: 180
+  llmNumCtx: 3072
+  maxContextChars: 4200
+  allowExternalLlm: false
+  image:
+    repository: "localhost:5001/durag"
+    pullPolicy: "Always"
+    tag: ""
+  service:
+    type: "ClusterIP"
+    port: 8001
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  nodeSelector:
+    durag.io/node-type: "compute"
+
+# Phase 7 — Web UI for drag-and-drop file ingestion, catalog & hybrid search
+ui:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: "localhost:5001/durag-ui"
+    pullPolicy: "Always"
+    tag: ""
+  service:
+    type: "ClusterIP"
+    port: 3000
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "200m"
+      memory: "128Mi"
   nodeSelector:
     durag.io/node-type: "compute"
 
