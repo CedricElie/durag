@@ -172,10 +172,10 @@ embedding:
   nodeSelector:
     durag.io/node-type: "compute"
 
-# Phase 6 — Local autonomous Ollama (qwen2.5:1.5b for fluent natural-language RAG on 8 GiB host) + Query Service
+# Phase 6 — Local autonomous Ollama (qwen2.5:3b for sharp bilingual FR/EN RAG on 12 GiB host) + Query Service
 ollama:
   enabled: true
-  model: "qwen2.5:1.5b"
+  model: "qwen2.5:3b"
   pullModelOnStart: true
   numParallel: 1
   keepAlive: "5m"
@@ -187,8 +187,8 @@ ollama:
       cpu: "250m"
       memory: "512Mi"
     limits:
-      cpu: "2"
-      memory: "2Gi"
+      cpu: "3"
+      memory: "4Gi"
   nodeSelector:
     durag.io/node-type: "compute"
 
@@ -196,10 +196,10 @@ query:
   enabled: true
   replicaCount: 1
   llmBackend: "ollama"
-  llmModel: "qwen2.5:1.5b"
+  llmModel: "qwen2.5:3b"
   llmTimeoutSeconds: 180
-  llmNumCtx: 3072
-  maxContextChars: 4200
+  llmNumCtx: 4096
+  maxContextChars: 6000
   allowExternalLlm: false
   image:
     repository: "localhost:5001/durag"

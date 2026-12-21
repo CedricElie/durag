@@ -141,7 +141,7 @@ Build the read path: question → retrieval → LLM → cited answer, packaged a
 
 | ID | Status | Task | Deliverable | Depends on |
 |---|---|---|---|---|
-| 6.1 | Done | Integrate Ollama into the Helm chart with configurable model-pulling initContainer | `templates/ollama-deployment.yaml`, `ollama-service.yaml`, `ollama-pvc.yaml` (`qwen2.5:1.5b` local / `qwen2.5:3b` prod) | 0.1, 0.2 |
+| 6.1 | Done | Integrate Ollama into the Helm chart with configurable model-pulling initContainer | `templates/ollama-deployment.yaml`, `ollama-service.yaml`, `ollama-pvc.yaml` (`qwen2.5:3b` local & prod) | 0.1, 0.2 |
 | 6.2 | Done | Implement query router: classify question type (narrative vs. structured/spreadsheet vs. summary) | `QueryRouter` & `QueryPlan` in `src/durag/query/router.py` | 4.5 |
 | 6.3 | Done | Implement retrieval pipeline: query → hybrid search → candidate passages | `RAGQueryService` in `src/durag/query/service.py` with `±1` neighbor chunk expansion (`v0.6.2`), smart follow-up detection, KB-aware typo correction, & folder-aware catalog listing (`v0.6.3`) | 4.5, 6.2 |
 | 6.4 | Done | Implement calibrated chunk accuracy rating & ONNX cross-encoder reranker (≥ 50% primary threshold) | `HttpCrossEncoderReranker` (`Xenova/ms-marco-MiniLM-L-6-v2` at `POST /v1/rerank`) + `LexicalOverlapReranker` fallback (`src/durag/query/reranker.py`, `v0.6.2`) | 6.3 |

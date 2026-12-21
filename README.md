@@ -28,7 +28,7 @@
 | Web UI | Vite + React + TypeScript (`react-markdown` + `remark-gfm`) served via unprivileged NGINX (`durag-ui`, conversational chat with Markdown/tables, `< 40%` low-certainty labels, persistent sessions, Knowledge Base folders, document deletion & duplicate replacement, drag-and-drop uploads, clickable citations) |
 | Email ingestion | `google-api-python-client` (Gmail), `msal` + `httpx` (Microsoft Graph), `imaplib` (generic IMAP) — optional, disabled by default |
 | Parsing | Native local (`pdfplumber`/`pypdf` with empty-password unlock & streaming large-PDF support, `python-docx`, `openpyxl`) + pluggable `Docling` PDF adapter ([evaluation](docs/parser-evaluation.md)) |
-| LLM | Ollama in-cluster (`qwen2.5:1.5b` local / `qwen2.5:3b` prod, PVC model cache) with `±1` neighbor context expansion, ≥ 50% primary chunk accuracy rating, best-effort fallback with `< 40%` very-low certainty flagging & used-only citation filtering / OpenAI API (opt-in only via `DURAG_ALLOW_EXTERNAL_LLM=true`) |
+| LLM | Ollama in-cluster (`qwen2.5:3b` default, PVC model cache) with `±1` neighbor context expansion, ≥ 50% primary chunk accuracy rating, best-effort fallback with `< 40%` very-low certainty flagging & used-only citation filtering / OpenAI API (opt-in only via `DURAG_ALLOW_EXTERNAL_LLM=true`) |
 | Deployment & Releases | Kubernetes via Helm (`oci://ghcr.io/cedricelie/charts/durag`, SemVer GitHub Releases) |
 
 ## Architecture overview
