@@ -92,6 +92,20 @@ class _InMemoryQueryRepo:
     def list_document_chunks(self, document_id: str) -> list[ChunkRecord]:
         return [c for c, _ in self.chunks if c.document_id == document_id]
 
+    def get_neighbor_chunks(
+        self, document_id: str, chunk_index: int, *, window: int = 1
+    ) -> list[ChunkRecord]:
+        lo = max(0, chunk_index - window)
+        hi = chunk_index + window
+        return sorted(
+            [
+                c
+                for c, _ in self.chunks
+                if c.document_id == document_id and lo <= c.chunk_index <= hi
+            ],
+            key=lambda ch: ch.chunk_index,
+        )
+
     def list_document_provenance(self, document_ids: list[str]) -> list[dict[str, Any]]:
         wanted = set(document_ids)
         return [p for p in self.provenance if p["document_id"] in wanted]
@@ -299,13 +313,17 @@ class TestPhase6QueryPipeline(unittest.TestCase):
         self.assertTrue(top.referenced_in_answer)
 
     def test_abstention_on_unknown_topic_outside_corpus(self) -> None:
+        # When literally 0 chunks exist in the active scope (e.g. nonexistent tag filter), abstain cleanly
         llm = _StubLLM(lambda _sys, _usr: "Should never be called when retrieval finds nothing.")
         svc = RAGQueryService(repo=self.repo, retriever=self.retriever, llm=llm)
-        ans = svc.ask("What is the boiling point of liquid helium on Jupiter?")
+        ans = svc.ask(
+            "What is the boiling point of liquid helium on Jupiter?",
+            filters=SearchFilters(tags=["nonexistent-tag"]),
+        )
         self.assertTrue(ans.abstained)
         self.assertEqual(ans.citations, [])
         self.assertEqual(len(llm.calls), 0)
-        self.assertIn("Insufficient evidence", ans.answer)
+        self.assertTrue(ans.low_certainty)
 
     def test_llm_error_falls_back_cleanly_to_grounded_extractive_summary(self) -> None:
         class _BrokenLLM(AnswerLLM):
@@ -374,8 +392,8 @@ class TestPhase6QueryPipeline(unittest.TestCase):
         self.assertIn("connection pool exhaustion", ans.answer)
         self.assertIn("[S1]", ans.answer)
 
-    def test_unused_chunks_excluded_and_90_percent_accuracy_gate_enforced(self) -> None:
-        # Both incident chunks score high on "October incident remediation", but the LLM cites only [S1]
+    def test_unused_chunks_excluded_and_accuracy_gate_enforced(self) -> None:
+        # Both incident chunks score high on "October incident", but the LLM cites only [S1]
         llm = _StubLLM(
             lambda _sys, _usr: (
                 "The October incident root cause was connection pool exhaustion on durag-postgresql-0 [S1]."
@@ -385,7 +403,7 @@ class TestPhase6QueryPipeline(unittest.TestCase):
             repo=self.repo,
             retriever=self.retriever,
             llm=llm,
-            min_chunk_accuracy=0.90,
+            min_chunk_accuracy=0.50,
         )
         ans = svc.ask("What was the root cause in the October incident report?")
         self.assertFalse(ans.abstained)
@@ -393,25 +411,52 @@ class TestPhase6QueryPipeline(unittest.TestCase):
         self.assertEqual(len(ans.citations), 1)
         self.assertEqual(ans.citations[0].source_id, "S1")
         self.assertEqual(ans.citations[0].original_filename, "october-incident-report.pdf")
-        self.assertGreaterEqual(ans.citations[0].accuracy_score, 0.90)
+        self.assertGreaterEqual(ans.citations[0].accuracy_score, 0.50)
         self.assertTrue(ans.citations[0].referenced_in_answer)
         # Unrelated file must not appear in prompt either
         self.assertNotIn("sla-metrics.xlsx", llm.calls[0][1])
 
-    def test_chunks_below_90_percent_accuracy_abstain_with_zero_citations(self) -> None:
-        llm = _StubLLM(lambda _sys, _usr: "Should never run below accuracy threshold.")
+    def test_low_score_below_40_percent_replies_with_highest_chunk_and_flags_very_low_certainty(
+        self,
+    ) -> None:
+        llm = _StubLLM(
+            lambda _sys, _usr: (
+                "The closest available indexed excerpt mentions the monthly SLA budget of $4,200 [S1]."
+            )
+        )
         svc = RAGQueryService(
             repo=self.repo,
             retriever=self.retriever,
             llm=llm,
-            min_chunk_accuracy=0.90,
+            min_chunk_accuracy=0.50,
+            low_certainty_threshold=0.40,
         )
-        # Weak tangential query with poor coverage should score < 90% and abstain
+        # Weak off-topic query with low score (< 40%) must STILL reply using the highest-scoring chunk
+        # AND flag low_certainty=True (so UI renders "Certainty level: very low")
         ans = svc.ask("Tell me about quantum gravity astrophysics black holes and Mars")
-        self.assertTrue(ans.abstained)
-        self.assertEqual(ans.citations, [])
-        self.assertEqual(len(llm.calls), 0)
-        self.assertIn("90%", ans.answer)
+        self.assertFalse(ans.abstained)
+        self.assertEqual(len(llm.calls), 1)
+        self.assertEqual(len(ans.citations), 1)
+        self.assertLess(ans.certainty_score, 0.40)
+        self.assertTrue(ans.low_certainty)
+
+    def test_neighbor_chunk_expansion_includes_adjacent_context(self) -> None:
+        llm = _StubLLM(
+            lambda _sys, usr: (
+                "Root cause was pool exhaustion and remediation raised pool_size to 120 [S1]."
+                if "pgbouncer pool_size to 120" in usr
+                else "Neighbor context missing [S1]."
+            )
+        )
+        svc = RAGQueryService(
+            repo=self.repo,
+            retriever=self.retriever,
+            llm=llm,
+            neighbor_chunk_window=1,
+        )
+        ans = svc.ask("What was the root cause in the October incident report?")
+        self.assertIn("pool_size to 120", ans.answer)
+        self.assertEqual(len(ans.citations), 1)
 
 
 if __name__ == "__main__":

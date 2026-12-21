@@ -50,10 +50,12 @@ class DuragSettings:
 
     # Embeddings & hybrid retrieval (Phase 4)
     embedding_backend: str = "http"  # "http" | "fastembed" | "ollama" | "hash"
-    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     embedding_dimension: int = 384
     embedding_url: str = "http://localhost:8002"
     embedding_cache_dir: str = "/tmp/fastembed-cache"
+    reranker_backend: str = "http"  # "http" (ONNX cross-encoder) | "lexical"
+    reranker_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
 
     # Email polling worker (Phase 5)
     poll_providers: tuple[str, ...] = ()
@@ -94,6 +96,8 @@ class DuragSettings:
     llm_max_context_chars: int = 6000
     min_retrieval_score: float = 0.002
     min_chunk_accuracy: float = 0.50
+    low_certainty_threshold: float = 0.40
+    neighbor_chunk_window: int = 1
     allow_external_llm: bool = False
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
@@ -154,12 +158,17 @@ class DuragSettings:
             ),
             embedding_backend=os.environ.get("DURAG_EMBEDDING_BACKEND", "http"),
             embedding_model=os.environ.get(
-                "DURAG_EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
+                "DURAG_EMBEDDING_MODEL",
+                "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
             ),
             embedding_dimension=int(os.environ.get("DURAG_EMBEDDING_DIMENSION", "384")),
             embedding_url=os.environ.get("DURAG_EMBEDDING_URL", "http://localhost:8002"),
             embedding_cache_dir=os.environ.get(
                 "FASTEMBED_CACHE_PATH", "/tmp/fastembed-cache"
+            ),
+            reranker_backend=os.environ.get("DURAG_RERANKER_BACKEND", "http"),
+            reranker_model=os.environ.get(
+                "DURAG_RERANKER_MODEL", "Xenova/ms-marco-MiniLM-L-6-v2"
             ),
             poll_providers=tuple(
                 p.strip().lower()
@@ -203,7 +212,13 @@ class DuragSettings:
                 os.environ.get("DURAG_MIN_RETRIEVAL_SCORE", "0.002")
             ),
             min_chunk_accuracy=float(
-                os.environ.get("DURAG_MIN_CHUNK_ACCURACY", "0.90")
+                os.environ.get("DURAG_MIN_CHUNK_ACCURACY", "0.50")
+            ),
+            low_certainty_threshold=float(
+                os.environ.get("DURAG_LOW_CERTAINTY_THRESHOLD", "0.40")
+            ),
+            neighbor_chunk_window=int(
+                os.environ.get("DURAG_NEIGHBOR_CHUNK_WINDOW", "1")
             ),
             allow_external_llm=_parse_bool(
                 os.environ.get("DURAG_ALLOW_EXTERNAL_LLM"), default=False

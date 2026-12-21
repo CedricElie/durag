@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from durag.config import DuragSettings
 from durag.embedding.provider import build_embedding_provider
 from durag.query.llm import build_llm_client
+from durag.query.reranker import HttpCrossEncoderReranker, LexicalOverlapReranker
 from durag.query.service import RAGQueryService
 from durag.retrieval.hybrid import HybridRetriever
 from durag.storage.postgres_repo import PostgresMetadataRepository, SearchFilters
@@ -65,13 +66,24 @@ def build_default_query_service(
     embedder = build_embedding_provider(cfg)
     retriever = HybridRetriever(repo=repo, embedding_provider=embedder)
     llm = build_llm_client(cfg)
+    reranker = (
+        HttpCrossEncoderReranker(
+            base_url=cfg.embedding_url,
+            model_name=cfg.reranker_model,
+        )
+        if cfg.reranker_backend.strip().lower() == "http"
+        else LexicalOverlapReranker()
+    )
     service = RAGQueryService(
         repo=repo,
         retriever=retriever,
         llm=llm,
+        reranker=reranker,
         max_context_chars=cfg.llm_max_context_chars,
         min_retrieval_score=cfg.min_retrieval_score,
         min_chunk_accuracy=cfg.min_chunk_accuracy,
+        low_certainty_threshold=cfg.low_certainty_threshold,
+        neighbor_chunk_window=cfg.neighbor_chunk_window,
     )
     return service, repo
 
@@ -247,13 +259,18 @@ def create_query_app(
             history=history,
         )
 
+        stored_plan = {
+            **ans.query_plan.to_dict(),
+            "certainty_score": ans.certainty_score,
+            "low_certainty": ans.low_certainty,
+        }
         assistant_msg = repo.add_chat_message(
             session_id=session_id,
             role="assistant",
             content=ans.answer,
             abstained=ans.abstained,
             citations=[c.to_dict() for c in ans.citations],
-            query_plan=ans.query_plan.to_dict(),
+            query_plan=stored_plan,
             llm_backend=ans.llm_backend,
             llm_model=ans.llm_model,
             warnings=list(ans.warnings),

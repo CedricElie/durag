@@ -217,30 +217,30 @@ durag --version
 
 *Expected output:*
 ```text
-durag 0.6.1
+durag 0.6.2
 ```
 
 ### 4.2 Build the Multi-Stage Docker Images (Backend & Web UI)
 Build both the Python backend image (`Dockerfile`) and the React/NGINX Web UI image (`ui/Dockerfile`):
 
 ```bash
-docker build -t localhost:5001/durag:0.6.1 .
-docker build -t localhost:5001/durag-ui:0.6.1 ./ui
+docker build -t localhost:5001/durag:0.6.2 .
+docker build -t localhost:5001/durag-ui:0.6.2 ./ui
 ```
 
 ### 4.3 Push Images to Local Registry
 Push both images to the local `kind-registry`:
 
 ```bash
-docker push localhost:5001/durag:0.6.1
-docker push localhost:5001/durag-ui:0.6.1
+docker push localhost:5001/durag:0.6.2
+docker push localhost:5001/durag-ui:0.6.2
 ```
 
 *Expected output:*
 ```text
 The push refers to repository [localhost:5001/durag]
 ...
-0.6.1: digest: sha256:... size: 856
+0.6.2: digest: sha256:... size: 856
 ```
 
 ---
@@ -297,7 +297,7 @@ Or deploy directly from the published GHCR OCI chart:
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 0.6.1 \
+  --version 0.6.2 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \

@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   AnswerCitation,
   ChatMessage,
@@ -666,37 +668,56 @@ export default function App() {
 
   const renderCitedText = (text: string, citations: AnswerCitation[]) => {
     const byId = new Map(citations.map((c) => [c.source_id, c]));
-    const parts = text.split(/(\[S\d+\])/g);
-    return parts.map((part, idx) => {
-      const match = part.match(/^\[(S\d+)\]$/);
-      if (match) {
-        const cit = byId.get(match[1]);
-        if (cit) {
-          return (
-            <button
-              key={idx}
-              type="button"
-              className="cite-pill"
-              title={`${cit.original_filename}${
-                cit.page_number ? ` · p.${cit.page_number}` : ""
-              }${cit.sheet_name ? ` · sheet:${cit.sheet_name}` : ""}${
-                cit.accuracy_score ? ` · ${Math.round(cit.accuracy_score * 100)}% match` : ""
-              }`}
-              onClick={() =>
-                openChunkInspector(
-                  cit.document_id,
-                  cit.original_filename,
-                  cit.chunk_id
-                )
+    const transformed = (text || "").replace(/\[(S\d+)\]/g, (full, sid: string) =>
+      byId.has(sid) ? `[${sid}](cite://${sid})` : full
+    );
+
+    return (
+      <div className="markdown-body">
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          components={{
+            a: ({ href, children }) => {
+              if (href && href.startsWith("cite://")) {
+                const sid = href.slice("cite://".length);
+                const cit = byId.get(sid);
+                if (cit) {
+                  return (
+                    <button
+                      type="button"
+                      className="cite-pill"
+                      title={`${cit.original_filename}${
+                        cit.page_number ? ` · p.${cit.page_number}` : ""
+                      }${cit.sheet_name ? ` · sheet:${cit.sheet_name}` : ""}${
+                        cit.accuracy_score
+                          ? ` · ${Math.round(cit.accuracy_score * 100)}% match`
+                          : ""
+                      }`}
+                      onClick={() =>
+                        openChunkInspector(
+                          cit.document_id,
+                          cit.original_filename,
+                          cit.chunk_id
+                        )
+                      }
+                    >
+                      {cit.source_id}
+                    </button>
+                  );
+                }
               }
-            >
-              {cit.source_id}
-            </button>
-          );
-        }
-      }
-      return <React.Fragment key={idx}>{part}</React.Fragment>;
-    });
+              return (
+                <a href={href} target="_blank" rel="noreferrer">
+                  {children}
+                </a>
+              );
+            },
+          }}
+        >
+          {transformed}
+        </ReactMarkdown>
+      </div>
+    );
   };
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
@@ -1101,19 +1122,35 @@ export default function App() {
                     const usedFileCount = new Set(
                       usedCitations.map((c) => c.document_id)
                     ).size;
+                    const bestAccuracy =
+                      typeof msg.query_plan?.certainty_score === "number"
+                        ? msg.query_plan.certainty_score
+                        : usedCitations.length > 0
+                          ? Math.max(
+                              ...usedCitations.map((c) => c.accuracy_score ?? 1)
+                            )
+                          : null;
+                    const isLowCertainty =
+                      !msg.abstained &&
+                      (msg.query_plan?.low_certainty === true ||
+                        (bestAccuracy !== null && bestAccuracy < 0.4));
                     return (
                       <div key={msg.id} className="msg-row msg-row-assistant">
                         <div className="assistant-avatar">D</div>
                         <div className="assistant-col">
-                          {msg.abstained && (
-                            <div className="abstain-banner">
-                              Insufficient evidence in the indexed documents for
-                              a definitive answer.
-                            </div>
-                          )}
                           <div className="assistant-text">
                             {renderCitedText(msg.content, usedCitations)}
                           </div>
+
+                          {isLowCertainty && (
+                            <div className="certainty-low-label">
+                              <span className="certainty-dot" />
+                              Certainty level: very low
+                              {bestAccuracy !== null
+                                ? ` (${Math.round(bestAccuracy * 100)}%)`
+                                : ""}
+                            </div>
+                          )}
 
                           {msg.warnings && msg.warnings.length > 0 && (
                             <div className="assistant-warning">

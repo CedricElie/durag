@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 
 from durag.config import DuragSettings
 
-DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 DEFAULT_EMBEDDING_DIM = 384
 
 _TOKEN_RE = re.compile(r"[a-z0-9_.-]+")

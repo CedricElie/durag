@@ -124,7 +124,7 @@ spec:
           print("[*] 2. Waiting for Event Consumer + ONNX Embedding Service to index all 3 docs...")
           for did in (inc_id, pg_id, sla_id):
               wait_indexed(did)
-          print("[+] All 3 documents indexed with sentence-transformers/all-MiniLM-L6-v2 embeddings.")
+          print(f"[+] All 3 documents indexed with {os.environ.get('DURAG_EMBEDDING_MODEL', 'multilingual')} embeddings.")
 
           # 3. Semantic query -> Checkout Outage Postmortem must rank #1
           r_sem = httpx.post(

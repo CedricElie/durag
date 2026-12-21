@@ -183,7 +183,11 @@ query:
   llmNumCtx: 4096
   maxContextChars: 6000
   minRetrievalScore: "0.002"
-  minChunkAccuracy: "0.90"
+  minChunkAccuracy: "0.50"
+  lowCertaintyThreshold: "0.40"
+  neighborChunkWindow: 1
+  rerankerBackend: "http" # "http" (ONNX cross-encoder via durag-embedding) | "lexical"
+  rerankerModel: "Xenova/ms-marco-MiniLM-L-6-v2"
   allowExternalLlm: false # Must be explicitly set true before enabling openai backend (WBS 6.9)
   image:
     repository: "durag/durag"
@@ -254,7 +258,7 @@ embedding:
   replicaCount: 1
   clientBackend: "http" # Backend used by worker & search API ("http" | "fastembed" | "ollama" | "hash")
   serverBackend: "fastembed" # Backend run inside embedding Deployment ("fastembed" | "hash")
-  model: "sentence-transformers/all-MiniLM-L6-v2"
+  model: "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
   dimension: 384
   url: "" # Auto-derived from <fullname>-embedding:<port> when empty
   image:

@@ -654,6 +654,46 @@ class PostgresMetadataRepository:
                 )
             return results
 
+    def get_neighbor_chunks(
+        self, document_id: str, chunk_index: int, *, window: int = 1
+    ) -> list[ChunkRecord]:
+        """Fetch adjacent chunks around `chunk_index` for ±window parent-child expansion."""
+        if window <= 0:
+            return []
+        lo = max(0, chunk_index - window)
+        hi = chunk_index + window
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, document_id, chunk_index, content, page_number,
+                       sheet_name, section_heading, metadata, parser_version, embedding_model
+                FROM document_chunks
+                WHERE document_id = %s AND chunk_index BETWEEN %s AND %s
+                ORDER BY chunk_index ASC
+                """,
+                (document_id, lo, hi),
+            )
+            results: list[ChunkRecord] = []
+            for row in cur.fetchall():
+                meta = row[7]
+                if isinstance(meta, str):
+                    meta = json.loads(meta)
+                results.append(
+                    ChunkRecord(
+                        id=str(row[0]),
+                        document_id=str(row[1]),
+                        chunk_index=int(row[2]),
+                        content=row[3],
+                        page_number=row[4],
+                        sheet_name=row[5],
+                        section_heading=row[6],
+                        metadata=dict(meta or {}),
+                        parser_version=row[8],
+                        embedding_model=row[9],
+                    )
+                )
+            return results
+
     def list_documents_for_reindex(
         self,
         *,

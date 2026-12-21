@@ -94,7 +94,7 @@ embedding:
   replicaCount: 1
   clientBackend: "http"
   serverBackend: "fastembed"
-  model: "sentence-transformers/all-MiniLM-L6-v2"
+  model: "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
   dimension: 384
   cache:
     enabled: true

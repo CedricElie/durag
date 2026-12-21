@@ -2,7 +2,7 @@
 
 **durag** is a private, long-lived, knowledge base for operational documents. It collects supported PDF, Word, and Excel documents from email attachments and manual uploads, preserves their provenance, and makes them searchable for cited answers and summaries.
 
-> **Status:** In active development — **Phase 0** (Kind bootstrap, Helm scaffolding, CI/validation, SOPS), **Phase 1** (MinIO/Silo, PostgreSQL/`pgvector`, NATS JetStream, schema migrations, backups), **Phase 2** (core ingestion service, `durag import` CLI, idempotent NATS event consumer), **Phase 3** (PDF/DOCX/XLSX parsers with owner-locked & large-PDF support, pluggable Docling adapter, quality gate, structure-aware chunking), **Phase 4** (pinned `all-MiniLM-L6-v2` ONNX embedding service, `pgvector` + `tsvector` RRF hybrid search, metadata filters, and `durag reindex`), **Phase 5** (Gmail/Graph/IMAP email polling worker — optional, disabled by default), **Phase 6** (in-cluster Ollama LLM, Query Service, prompt-injection defenses, grounded cited Q&A, uncertainty abstention, hierarchical summarization, and `durag ask`), and **Phase 7** (white conversational Web UI with persistent chat history, Knowledge Base folders, drag-and-drop uploads, chunk inspector, and hybrid search) are complete. Next up: **Phase 8** (production hardening & observability). Do not commit plaintext credentials or private documents to this repository.
+> **Status:** In active development — **Phase 0** (Kind bootstrap, Helm scaffolding, CI/validation, SOPS), **Phase 1** (MinIO/Silo, PostgreSQL/`pgvector`, NATS JetStream, schema migrations, backups), **Phase 2** (core ingestion service, `durag import` CLI, idempotent NATS event consumer), **Phase 3** (PDF/DOCX/XLSX parsers with owner-locked & large-PDF support, pluggable Docling adapter, quality gate, structure-aware chunking), **Phase 4** (multilingual `paraphrase-multilingual-MiniLM-L12-v2` ONNX embedding & `ms-marco-MiniLM-L-6-v2` cross-encoder reranking service, `pgvector` + `tsvector` RRF hybrid search, metadata filters, and `durag reindex`), **Phase 5** (Gmail/Graph/IMAP email polling worker — optional, disabled by default), **Phase 6** (in-cluster Ollama LLM, Query Service with `±1` neighbor chunk expansion, ONNX cross-encoder reranking, best-effort highest-score answering with `< 40%` low-certainty labeling, used-only citations, prompt-injection defenses, hierarchical summarization, and `durag ask`), and **Phase 7** (white conversational Web UI with rich Markdown/GFM table rendering, persistent chat history, Knowledge Base folders, drag-and-drop uploads, chunk inspector, and hybrid search) are complete. Next up: **Phase 8** (production hardening & observability). Do not commit plaintext credentials or private documents to this repository.
 
 ## What it should do
 
@@ -22,13 +22,13 @@
 | Object store | MinIO (S3-compatible, Helm subchart, single & multi-node) |
 | Metadata DB | PostgreSQL 18 (Helm subchart with automated schema migrations) |
 | Search index | `pgvector` (HNSW cosine) + PostgreSQL `tsvector` GIN with RRF hybrid retrieval & metadata filters |
-| Embeddings | `sentence-transformers/all-MiniLM-L6-v2` (384-dim ONNX via `fastembed`, Helm-deployed `durag-embedding` service) |
+| Embeddings & Reranker | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384-dim multilingual ONNX embeddings) + `Xenova/ms-marco-MiniLM-L-6-v2` (ONNX cross-encoder `/v1/rerank`) via `fastembed` in `durag-embedding` |
 | Event queue | NATS JetStream (file-backed PVC, Helm subchart) |
 | Ingestion, Query & CLI | FastAPI + Uvicorn + Click (`durag import`, `durag search`, `durag ask`, `durag reindex`, `durag poll`, `durag serve-ingestion`, `durag serve-embedding`, `durag serve-query`, `durag run-consumer`) |
-| Web UI | Vite + React + TypeScript served via unprivileged NGINX (`durag-ui`, conversational chat with persistent sessions, Knowledge Base folders, drag-and-drop uploads, clickable citations) |
+| Web UI | Vite + React + TypeScript (`react-markdown` + `remark-gfm`) served via unprivileged NGINX (`durag-ui`, conversational chat with Markdown/tables, `< 40%` low-certainty labels, persistent sessions, Knowledge Base folders, drag-and-drop uploads, clickable citations) |
 | Email ingestion | `google-api-python-client` (Gmail), `msal` + `httpx` (Microsoft Graph), `imaplib` (generic IMAP) — optional, disabled by default |
 | Parsing | Native local (`pdfplumber`/`pypdf` with empty-password unlock & streaming large-PDF support, `python-docx`, `openpyxl`) + pluggable `Docling` PDF adapter ([evaluation](docs/parser-evaluation.md)) |
-| LLM | Ollama in-cluster (`qwen2.5:1.5b` local / `qwen2.5:3b` prod, PVC model cache) with ≥ 90% chunk accuracy gating & used-only citation filtering / OpenAI API (opt-in only via `DURAG_ALLOW_EXTERNAL_LLM=true`) |
+| LLM | Ollama in-cluster (`qwen2.5:1.5b` local / `qwen2.5:3b` prod, PVC model cache) with `±1` neighbor context expansion, ≥ 50% primary chunk accuracy rating, best-effort fallback with `< 40%` very-low certainty flagging & used-only citation filtering / OpenAI API (opt-in only via `DURAG_ALLOW_EXTERNAL_LLM=true`) |
 | Deployment & Releases | Kubernetes via Helm (`oci://ghcr.io/cedricelie/charts/durag`, SemVer GitHub Releases) |
 
 ## Architecture overview
@@ -79,10 +79,10 @@ helm dependency build ./charts/durag
 ./scripts/validate.sh
 
 # 4. Build and push the backend and Web UI container images to the local Kind registry
-docker build -t localhost:5001/durag:0.6.1 .
-docker push localhost:5001/durag:0.6.1
-docker build -t localhost:5001/durag-ui:0.6.1 ./ui
-docker push localhost:5001/durag-ui:0.6.1
+docker build -t localhost:5001/durag:0.6.2 .
+docker push localhost:5001/durag:0.6.2
+docker build -t localhost:5001/durag-ui:0.6.2 ./ui
+docker push localhost:5001/durag-ui:0.6.2
 
 # 5. Deploy durag (MinIO/Silo, PostgreSQL/pgvector, NATS, Embedding Service, Ollama LLM, Query Service, Ingestion API, Event Consumer, Web UI, Backups)
 helm upgrade --install durag ./charts/durag \
@@ -140,7 +140,7 @@ Each SemVer tag (`vX.Y.Z`) automatically publishes a packaged chart to GitHub Re
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 0.6.1 \
+  --version 0.6.2 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \

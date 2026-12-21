@@ -160,6 +160,8 @@ export interface ChatMessage {
     intent?: string;
     top_k?: number;
     reason?: string;
+    certainty_score?: number;
+    low_certainty?: boolean;
   };
   llm_backend: string | null;
   llm_model: string | null;

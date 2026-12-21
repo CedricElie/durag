@@ -95,7 +95,7 @@ Build the searchable index that powers the read path, packaged and configured vi
 
 | ID | Status | Task | Deliverable | Depends on |
 |---|---|---|---|---|
-| 4.1 | Done | Choose and pin embedding model (e.g., `sentence-transformers` or Ollama embeddings) | Pinned `sentence-transformers/all-MiniLM-L6-v2` (384-dim ONNX via `fastembed`) recorded in `config.py` and `values.yaml` | 0.9 |
+| 4.1 | Done | Choose and pin embedding model (e.g., `sentence-transformers` or Ollama embeddings) | Pinned multilingual `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384-dim ONNX via `fastembed`, upgraded in `v0.6.2`) recorded in `config.py` and `values.yaml` | 0.9 |
 | 4.2 | Done | Implement embedding generation for chunks | Swappable `EmbeddingProvider` (`FastEmbedProvider`, `HttpEmbeddingProvider`, `OllamaEmbeddingProvider`, `HashEmbeddingProvider`) in `src/durag/embedding/provider.py` | 4.1, 3.7 |
 | 4.3 | Done | Store embeddings in pgvector (or Qdrant) with chunk metadata as payload | 384-dim vectors & `embedding_model` persisted in `document_chunks` with HNSW cosine index (`postgres_repo.py`) | 4.2, 1.6 |
 | 4.4 | Done | Implement BM25 / sparse keyword index (pg `tsvector` or Qdrant sparse vectors) | PostgreSQL `tsvector` GIN index + `websearch_to_tsquery` / `ts_rank_cd` keyword search (`search_sparse`) | 3.7, 1.4 or 1.6 |
@@ -143,11 +143,11 @@ Build the read path: question → retrieval → LLM → cited answer, packaged a
 |---|---|---|---|---|
 | 6.1 | Done | Integrate Ollama into the Helm chart with configurable model-pulling initContainer | `templates/ollama-deployment.yaml`, `ollama-service.yaml`, `ollama-pvc.yaml` (`qwen2.5:1.5b` local / `qwen2.5:3b` prod) | 0.1, 0.2 |
 | 6.2 | Done | Implement query router: classify question type (narrative vs. structured/spreadsheet vs. summary) | `QueryRouter` & `QueryPlan` in `src/durag/query/router.py` | 4.5 |
-| 6.3 | Done | Implement retrieval pipeline: query → hybrid search → candidate passages | `RAGQueryService` in `src/durag/query/service.py` with document diversity & folder/metadata filters | 4.5, 6.2 |
-| 6.4 | Done | Implement calibrated chunk accuracy rating & reranker (≥ 90% threshold) | `LexicalOverlapReranker.rate_and_rerank` (`src/durag/query/reranker.py`) + `DURAG_MIN_CHUNK_ACCURACY=0.90` (`v0.6.1`) | 6.3 |
-| 6.5 | Done | Implement answer synthesis: bounded excerpts + question → Ollama (or OpenAI API) | `OllamaLLM`, `OpenAILLM`, `ExtractiveFallbackLLM` in `src/durag/query/llm.py` | 6.1, 6.3 |
+| 6.3 | Done | Implement retrieval pipeline: query → hybrid search → candidate passages | `RAGQueryService` in `src/durag/query/service.py` with `±1` neighbor chunk context expansion (`v0.6.2`), document diversity & folder/metadata filters | 4.5, 6.2 |
+| 6.4 | Done | Implement calibrated chunk accuracy rating & ONNX cross-encoder reranker (≥ 50% primary threshold) | `HttpCrossEncoderReranker` (`Xenova/ms-marco-MiniLM-L-6-v2` at `POST /v1/rerank`) + `LexicalOverlapReranker` fallback (`src/durag/query/reranker.py`, `v0.6.2`) | 6.3 |
+| 6.5 | Done | Implement answer synthesis: bounded excerpts + question → Ollama (or OpenAI API) | `OllamaLLM`, `OpenAILLM`, `ExtractiveFallbackLLM` in `src/durag/query/llm.py` with sharp Markdown/table prompts (`v0.6.2`) | 6.1, 6.3 |
 | 6.6 | Done | Implement citation generation: stable source IDs resolved to filename, page, provenance (used-only) | `AnswerCitation` with `accuracy_score`, unused chunk/file stripping & sequential renumbering (`v0.6.1`) | 6.5, 1.5 |
-| 6.7 | Done | Implement uncertainty handling: model states when evidence is missing or conflicting | Explicit abstention guard & conflict instructions in `service.py` | 6.5 |
+| 6.7 | Done | Implement uncertainty handling: best-effort highest-score replies + `< 40%` very-low certainty label | Replies with highest-scoring chunk(s) when below 50%, flags `low_certainty` (`< 40%`), & renders `Certainty level: very low` badge in UI (`v0.6.2`) | 6.5 |
 | 6.8 | Done | Implement hierarchical summarization for long documents | `summarize_document()` + `POST /api/v1/summarize/{document_id}` | 6.5 |
 | 6.9 | Done | Add optional OpenAI API backend (configurable via Helm values, explicit data-sharing approval required) | `OpenAILLM` guarded by `DURAG_ALLOW_EXTERNAL_LLM=true` | 6.5, 0.8 |
 | 6.10 | Done | Implement CLI query command (`durag ask "question" [--filters ...]`) | `durag ask` & `durag serve-query` in `src/durag/cli.py` | 6.5, 6.6 |
@@ -168,7 +168,7 @@ Build the user-facing interface for document upload, folders, and conversational
 | 7.1 | Done | Choose frontend framework and set up project (Vite + React + TypeScript) | Clean white conversational SPA in `ui/` | — |
 | 7.2 | Done | Implement drag-and-drop / file-selection upload UI | Drag-and-drop on Upload page and directly inside Chat composer (`ui/src/App.tsx`) | 2.10, 7.1 |
 | 7.3 | Done | Show per-file upload status (accepted, duplicate, indexing, needs review, rejected) | Live polling toast strip & queue with real-time status badges | 7.2, 2.8 |
-| 7.4 | Done | Implement conversational question/answer interface with persistent sessions | Multi-turn chat persisted in PostgreSQL (`003_add_chat_sessions.sql`), sidebar history, rename/delete | 6.12, 7.1 |
+| 7.4 | Done | Implement conversational question/answer interface with persistent sessions | Multi-turn chat with Markdown/GFM tables & `< 40%` certainty badges (`v0.6.2`), persisted in PostgreSQL (`003_add_chat_sessions.sql`), sidebar history, rename/delete | 6.12, 7.1 |
 | 7.5 | Done | Render citations as clickable links resolved to filename, page/sheet, source, and date | Inline `[S#]` citation pills + expandable Sources tray opening highlighted Chunk Inspector | 7.4 |
 | 7.6 | Done | Add metadata & folder filter controls (folder, document type, tags, excerpt count) | Chat Filters bar, Hybrid Search filters, and folder-scoped retrieval (`004_add_folders.sql`) | 7.4, 4.6 |
 | 7.7 | Done | Implement document browser with Knowledge Base folders, status, provenance & summaries | Folder CRUD, drag-to-move documents, inline folder selector, Chunk Inspector, & Summarize modal | 1.5, 7.1 |
@@ -326,7 +326,7 @@ helm test durag -n durag --logs
 
 # Package locally or install published OCI release (GHCR)
 helm package ./charts/durag --destination ./dist/
-helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.6.1 -n durag -f ./charts/durag/values-local.yaml
+helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.6.2 -n durag -f ./charts/durag/values-local.yaml
 ```
 
 ---
