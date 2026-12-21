@@ -71,6 +71,7 @@ def build_default_query_service(
         llm=llm,
         max_context_chars=cfg.llm_max_context_chars,
         min_retrieval_score=cfg.min_retrieval_score,
+        min_chunk_accuracy=cfg.min_chunk_accuracy,
     )
     return service, repo
 

@@ -28,7 +28,7 @@
 | Web UI | Vite + React + TypeScript served via unprivileged NGINX (`durag-ui`, conversational chat with persistent sessions, Knowledge Base folders, drag-and-drop uploads, clickable citations) |
 | Email ingestion | `google-api-python-client` (Gmail), `msal` + `httpx` (Microsoft Graph), `imaplib` (generic IMAP) — optional, disabled by default |
 | Parsing | Native local (`pdfplumber`/`pypdf` with empty-password unlock & streaming large-PDF support, `python-docx`, `openpyxl`) + pluggable `Docling` PDF adapter ([evaluation](docs/parser-evaluation.md)) |
-| LLM | Ollama in-cluster (`qwen2.5:1.5b` local / `qwen2.5:3b` prod, PVC model cache) / OpenAI API (opt-in only via `DURAG_ALLOW_EXTERNAL_LLM=true`) |
+| LLM | Ollama in-cluster (`qwen2.5:1.5b` local / `qwen2.5:3b` prod, PVC model cache) with ≥ 90% chunk accuracy gating & used-only citation filtering / OpenAI API (opt-in only via `DURAG_ALLOW_EXTERNAL_LLM=true`) |
 | Deployment & Releases | Kubernetes via Helm (`oci://ghcr.io/cedricelie/charts/durag`, SemVer GitHub Releases) |
 
 ## Architecture overview
@@ -79,10 +79,10 @@ helm dependency build ./charts/durag
 ./scripts/validate.sh
 
 # 4. Build and push the backend and Web UI container images to the local Kind registry
-docker build -t localhost:5001/durag:0.6.0 .
-docker push localhost:5001/durag:0.6.0
-docker build -t localhost:5001/durag-ui:0.6.0 ./ui
-docker push localhost:5001/durag-ui:0.6.0
+docker build -t localhost:5001/durag:0.6.1 .
+docker push localhost:5001/durag:0.6.1
+docker build -t localhost:5001/durag-ui:0.6.1 ./ui
+docker push localhost:5001/durag-ui:0.6.1
 
 # 5. Deploy durag (MinIO/Silo, PostgreSQL/pgvector, NATS, Embedding Service, Ollama LLM, Query Service, Ingestion API, Event Consumer, Web UI, Backups)
 helm upgrade --install durag ./charts/durag \
@@ -140,7 +140,7 @@ Each SemVer tag (`vX.Y.Z`) automatically publishes a packaged chart to GitHub Re
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 0.6.0 \
+  --version 0.6.1 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \

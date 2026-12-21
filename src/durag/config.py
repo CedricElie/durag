@@ -93,6 +93,7 @@ class DuragSettings:
     llm_num_ctx: int = 4096
     llm_max_context_chars: int = 6000
     min_retrieval_score: float = 0.002
+    min_chunk_accuracy: float = 0.50
     allow_external_llm: bool = False
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
@@ -200,6 +201,9 @@ class DuragSettings:
             ),
             min_retrieval_score=float(
                 os.environ.get("DURAG_MIN_RETRIEVAL_SCORE", "0.002")
+            ),
+            min_chunk_accuracy=float(
+                os.environ.get("DURAG_MIN_CHUNK_ACCURACY", "0.90")
             ),
             allow_external_llm=_parse_bool(
                 os.environ.get("DURAG_ALLOW_EXTERNAL_LLM"), default=False

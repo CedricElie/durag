@@ -144,9 +144,9 @@ Build the read path: question → retrieval → LLM → cited answer, packaged a
 | 6.1 | Done | Integrate Ollama into the Helm chart with configurable model-pulling initContainer | `templates/ollama-deployment.yaml`, `ollama-service.yaml`, `ollama-pvc.yaml` (`qwen2.5:1.5b` local / `qwen2.5:3b` prod) | 0.1, 0.2 |
 | 6.2 | Done | Implement query router: classify question type (narrative vs. structured/spreadsheet vs. summary) | `QueryRouter` & `QueryPlan` in `src/durag/query/router.py` | 4.5 |
 | 6.3 | Done | Implement retrieval pipeline: query → hybrid search → candidate passages | `RAGQueryService` in `src/durag/query/service.py` with document diversity & folder/metadata filters | 4.5, 6.2 |
-| 6.4 | Done | Implement optional passage reranker | `LexicalOverlapReranker` in `src/durag/query/reranker.py` | 6.3 |
+| 6.4 | Done | Implement calibrated chunk accuracy rating & reranker (≥ 90% threshold) | `LexicalOverlapReranker.rate_and_rerank` (`src/durag/query/reranker.py`) + `DURAG_MIN_CHUNK_ACCURACY=0.90` (`v0.6.1`) | 6.3 |
 | 6.5 | Done | Implement answer synthesis: bounded excerpts + question → Ollama (or OpenAI API) | `OllamaLLM`, `OpenAILLM`, `ExtractiveFallbackLLM` in `src/durag/query/llm.py` | 6.1, 6.3 |
-| 6.6 | Done | Implement citation generation: stable source IDs resolved to filename, page, provenance | `AnswerCitation` + `list_document_provenance` in `service.py` / `postgres_repo.py` | 6.5, 1.5 |
+| 6.6 | Done | Implement citation generation: stable source IDs resolved to filename, page, provenance (used-only) | `AnswerCitation` with `accuracy_score`, unused chunk/file stripping & sequential renumbering (`v0.6.1`) | 6.5, 1.5 |
 | 6.7 | Done | Implement uncertainty handling: model states when evidence is missing or conflicting | Explicit abstention guard & conflict instructions in `service.py` | 6.5 |
 | 6.8 | Done | Implement hierarchical summarization for long documents | `summarize_document()` + `POST /api/v1/summarize/{document_id}` | 6.5 |
 | 6.9 | Done | Add optional OpenAI API backend (configurable via Helm values, explicit data-sharing approval required) | `OpenAILLM` guarded by `DURAG_ALLOW_EXTERNAL_LLM=true` | 6.5, 0.8 |
@@ -326,7 +326,7 @@ helm test durag -n durag --logs
 
 # Package locally or install published OCI release (GHCR)
 helm package ./charts/durag --destination ./dist/
-helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.6.0 -n durag -f ./charts/durag/values-local.yaml
+helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 0.6.1 -n durag -f ./charts/durag/values-local.yaml
 ```
 
 ---

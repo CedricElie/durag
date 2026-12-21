@@ -374,6 +374,45 @@ class TestPhase6QueryPipeline(unittest.TestCase):
         self.assertIn("connection pool exhaustion", ans.answer)
         self.assertIn("[S1]", ans.answer)
 
+    def test_unused_chunks_excluded_and_90_percent_accuracy_gate_enforced(self) -> None:
+        # Both incident chunks score high on "October incident remediation", but the LLM cites only [S1]
+        llm = _StubLLM(
+            lambda _sys, _usr: (
+                "The October incident root cause was connection pool exhaustion on durag-postgresql-0 [S1]."
+            )
+        )
+        svc = RAGQueryService(
+            repo=self.repo,
+            retriever=self.retriever,
+            llm=llm,
+            min_chunk_accuracy=0.90,
+        )
+        ans = svc.ask("What was the root cause in the October incident report?")
+        self.assertFalse(ans.abstained)
+        # Unused chunks/files (e.g., sla-metrics.xlsx and uncited remediation chunk) must NOT be displayed
+        self.assertEqual(len(ans.citations), 1)
+        self.assertEqual(ans.citations[0].source_id, "S1")
+        self.assertEqual(ans.citations[0].original_filename, "october-incident-report.pdf")
+        self.assertGreaterEqual(ans.citations[0].accuracy_score, 0.90)
+        self.assertTrue(ans.citations[0].referenced_in_answer)
+        # Unrelated file must not appear in prompt either
+        self.assertNotIn("sla-metrics.xlsx", llm.calls[0][1])
+
+    def test_chunks_below_90_percent_accuracy_abstain_with_zero_citations(self) -> None:
+        llm = _StubLLM(lambda _sys, _usr: "Should never run below accuracy threshold.")
+        svc = RAGQueryService(
+            repo=self.repo,
+            retriever=self.retriever,
+            llm=llm,
+            min_chunk_accuracy=0.90,
+        )
+        # Weak tangential query with poor coverage should score < 90% and abstain
+        ans = svc.ask("Tell me about quantum gravity astrophysics black holes and Mars")
+        self.assertTrue(ans.abstained)
+        self.assertEqual(ans.citations, [])
+        self.assertEqual(len(llm.calls), 0)
+        self.assertIn("90%", ans.answer)
+
 
 if __name__ == "__main__":
     unittest.main()

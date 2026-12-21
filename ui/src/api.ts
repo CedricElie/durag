@@ -104,6 +104,7 @@ export interface AnswerCitation {
   subject: string | null;
   document_date: string | null;
   fused_score: number;
+  accuracy_score?: number;
   excerpt: string;
   referenced_in_answer: boolean;
 }

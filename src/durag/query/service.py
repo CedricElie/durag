@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from durag.query.llm import AnswerLLM, ExtractiveFallbackLLM
-from durag.query.reranker import LexicalOverlapReranker, Reranker
+from durag.query.reranker import LexicalOverlapReranker, RatedHit, Reranker
 from durag.query.router import QueryPlan, QueryRouter
 from durag.query.safety import sanitize_evidence_text, sanitize_question
 from durag.retrieval.hybrid import HybridRetriever, HybridSearchHit
@@ -79,6 +79,7 @@ class AnswerCitation:
     subject: str | None = None
     document_date: str | None = None
     fused_score: float = 0.0
+    accuracy_score: float = 0.0  # Calibrated 0.0..1.0 relevance/accuracy rating
     excerpt: str = ""
     referenced_in_answer: bool = False
 
@@ -168,14 +169,14 @@ def _is_degenerate_answer(text: str) -> bool:
     return len(prose_only) < 15
 
 
-def _diversify_by_document(
-    hits: list[HybridSearchHit], *, limit: int
-) -> list[HybridSearchHit]:
-    """Round-robin pick chunks across distinct documents so broad summaries cover all docs."""
-    by_doc: OrderedDict[str, list[HybridSearchHit]] = OrderedDict()
-    for h in hits:
-        by_doc.setdefault(h.document_id, []).append(h)
-    selected: list[HybridSearchHit] = []
+def _diversify_rated_by_document(
+    rated_hits: list[RatedHit], *, limit: int
+) -> list[RatedHit]:
+    """Round-robin pick rated chunks across distinct documents so broad summaries cover all docs."""
+    by_doc: OrderedDict[str, list[RatedHit]] = OrderedDict()
+    for item in rated_hits:
+        by_doc.setdefault(item.hit.document_id, []).append(item)
+    selected: list[RatedHit] = []
     while len(selected) < limit and by_doc:
         for doc_id in list(by_doc.keys()):
             bucket = by_doc[doc_id]
@@ -185,6 +186,77 @@ def _diversify_by_document(
             if len(selected) >= limit:
                 break
     return selected
+
+
+_ANSWER_TOKEN_RE = re.compile(r"[a-z0-9]{4,}")
+
+
+def _infer_used_citation_ids(
+    answer_text: str, raw_citations: list[AnswerCitation]
+) -> list[str]:
+    """Identify which supplied chunks actually contributed to an answer lacking explicit [S#] tags."""
+    if not raw_citations:
+        return []
+    ans_tokens = set(_ANSWER_TOKEN_RE.findall((answer_text or "").lower()))
+    if not ans_tokens:
+        return [raw_citations[0].source_id]
+
+    scored: list[tuple[str, float]] = []
+    for cit in raw_citations:
+        cit_tokens = set(_ANSWER_TOKEN_RE.findall((cit.excerpt or "").lower()))
+        if not cit_tokens:
+            continue
+        overlap = len(ans_tokens & cit_tokens) / len(ans_tokens)
+        scored.append((cit.source_id, overlap))
+
+    scored.sort(key=lambda pair: pair[1], reverse=True)
+    used = [sid for sid, score in scored if score >= 0.18]
+    if not used and scored:
+        used = [scored[0][0]]
+    return used or [raw_citations[0].source_id]
+
+
+def _filter_and_renumber_citations(
+    answer_text: str,
+    raw_citations: list[AnswerCitation],
+    used_ids_in_order: list[str],
+) -> tuple[str, list[AnswerCitation]]:
+    """Keep ONLY citations actually used to answer and renumber them cleanly as S1..Sk."""
+    by_id = {c.source_id: c for c in raw_citations}
+    ordered_unique: list[str] = []
+    for sid in used_ids_in_order:
+        if sid in by_id and sid not in ordered_unique:
+            ordered_unique.append(sid)
+
+    if not ordered_unique:
+        # Remove any invalid/dangling [S#] tags if none mapped to valid chunks
+        cleaned = _CITATION_TAG_RE.sub("", answer_text).strip()
+        return cleaned, []
+
+    old_to_new = {
+        old_id: f"S{new_idx}"
+        for new_idx, old_id in enumerate(ordered_unique, start=1)
+    }
+
+    def replace_tag(match: re.Match[str]) -> str:
+        old_id = match.group(1)
+        new_id = old_to_new.get(old_id)
+        return f"[{new_id}]" if new_id else ""
+
+    rewritten = _CITATION_TAG_RE.sub(replace_tag, answer_text)
+    rewritten = re.sub(r"[ \t]{2,}", " ", rewritten).strip()
+
+    kept_citations = [
+        AnswerCitation(
+            **{
+                **by_id[old_id].__dict__,
+                "source_id": old_to_new[old_id],
+                "referenced_in_answer": True,
+            }
+        )
+        for old_id in ordered_unique
+    ]
+    return rewritten, kept_citations
 
 
 def _load_catalog_summaries(
@@ -252,6 +324,7 @@ class RAGQueryService:
         max_context_chars: int = 8000,
         max_excerpt_chars: int = 1200,
         min_retrieval_score: float = 0.002,
+        min_chunk_accuracy: float = 0.90,
         fallback_on_llm_error: bool = True,
     ) -> None:
         self._repo = repo
@@ -262,6 +335,7 @@ class RAGQueryService:
         self._max_context_chars = max_context_chars
         self._max_excerpt_chars = max_excerpt_chars
         self._min_retrieval_score = min_retrieval_score
+        self._min_chunk_accuracy = min_chunk_accuracy
         self._fallback_on_llm_error = fallback_on_llm_error
 
     @property
@@ -344,30 +418,64 @@ class RAGQueryService:
             retrieval_query, plan=plan, filters=filters
         )
 
-        # Optional lightweight reranking (WBS 6.4)
-        if use_reranker and candidate_hits:
-            reranked_hits = self._reranker.rerank(
-                retrieval_query, candidate_hits, top_k=max(plan.top_k * 2, 12)
+        # Score/rate candidate chunks (0-100% accuracy) and keep ONLY chunks >= min_chunk_accuracy (default 90%)
+        scorer = self._reranker if use_reranker else LexicalOverlapReranker()
+        rated_candidates = scorer.rate_and_rerank(
+            retrieval_query, candidate_hits, top_k=max(plan.top_k * 2, 12)
+        )
+        if retrieval_query != cleaned_question and candidate_hits:
+            direct_by_id = {
+                item.hit.chunk_id: item.accuracy_score
+                for item in scorer.rate_and_rerank(
+                    cleaned_question, candidate_hits, top_k=max(plan.top_k * 2, 12)
+                )
+            }
+            rated_candidates = sorted(
+                [
+                    RatedHit(
+                        hit=item.hit,
+                        accuracy_score=max(
+                            item.accuracy_score,
+                            direct_by_id.get(item.hit.chunk_id, 0.0),
+                        ),
+                    )
+                    for item in rated_candidates
+                ],
+                key=lambda r: r.accuracy_score,
+                reverse=True,
             )
-            if plan.intent == "summary":
-                selected_hits = _diversify_by_document(reranked_hits, limit=plan.top_k)
-            else:
-                selected_hits = reranked_hits[: plan.top_k]
-        else:
-            selected_hits = candidate_hits[: plan.top_k]
+        qualified_rated = [
+            item
+            for item in rated_candidates
+            if item.accuracy_score >= self._min_chunk_accuracy
+        ]
 
-        # Abstention guard when no sufficiently relevant evidence is found (WBS 6.7)
-        top_score = max((h.fused_score for h in selected_hits), default=0.0)
-        has_strong_signal = bool(selected_hits) and (
+        if plan.intent == "summary" and len(qualified_rated) > plan.top_k:
+            selected_rated = _diversify_rated_by_document(
+                qualified_rated, limit=plan.top_k
+            )
+        else:
+            selected_rated = qualified_rated[: plan.top_k]
+
+        # Abstention guard when no chunks meet the retrieval & >= 90% accuracy threshold (WBS 6.7)
+        top_score = max((item.hit.fused_score for item in selected_rated), default=0.0)
+        has_strong_signal = bool(selected_rated) and (
             top_score >= self._min_retrieval_score
-            or any((h.sparse_score or 0.0) > 0.0 for h in selected_hits)
+            or any((item.hit.sparse_score or 0.0) > 0.0 for item in selected_rated)
         )
         if not has_strong_signal:
+            threshold_pct = int(round(self._min_chunk_accuracy * 100))
+            best_pct = (
+                int(round(rated_candidates[0].accuracy_score * 100))
+                if rated_candidates
+                else 0
+            )
             return AnswerResponse(
                 question=cleaned_question,
                 answer=(
                     "Insufficient evidence in the indexed documents to answer this question. "
-                    "No matching passages met the retrieval relevance threshold."
+                    f"No passages met the required {threshold_pct}% accuracy rating "
+                    f"(highest candidate scored {best_pct}%)."
                 ),
                 abstained=True,
                 citations=[],
@@ -375,19 +483,23 @@ class RAGQueryService:
                 llm_backend=self._llm.backend_name,
                 llm_model=self._llm.model_name,
                 embedding_model=embedding_model,
-                warnings=["No relevant passages found for the question and active filters."],
+                warnings=[
+                    f"Filtered out all candidates below {threshold_pct}% accuracy threshold "
+                    f"(best={best_pct}%)."
+                ],
             )
 
         # Build bounded, sanitized evidence prompt + stable citations (WBS 6.6 & 6.11)
         prov_by_doc = _provenance_map(
-            self._repo, sorted({h.document_id for h in selected_hits})
+            self._repo, sorted({item.hit.document_id for item in selected_rated})
         )
         evidence_blocks: list[str] = []
         raw_citations: list[AnswerCitation] = []
         warnings: list[str] = []
         used_chars = 0
 
-        for idx, hit in enumerate(selected_hits, start=1):
+        for idx, rated_item in enumerate(selected_rated, start=1):
+            hit = rated_item.hit
             sid = f"S{idx}"
             remaining = self._max_context_chars - used_chars
             if remaining < 120:
@@ -427,6 +539,7 @@ class RAGQueryService:
                 subject=prov.get("subject"),
                 document_date=doc_date,
                 fused_score=hit.fused_score,
+                accuracy_score=rated_item.accuracy_score,
                 excerpt=clean_text,
                 referenced_in_answer=False,
             )
@@ -438,6 +551,7 @@ class RAGQueryService:
                 loc_parts.append(f"Sheet {hit.sheet_name}")
             if hit.section_heading:
                 loc_parts.append(f"Section: {hit.section_heading}")
+            loc_parts.append(f"Match: {int(round(rated_item.accuracy_score * 100))}%")
             evidence_blocks.append(
                 f"[{sid}] {' | '.join(loc_parts)}\n{clean_text}"
             )
@@ -528,21 +642,32 @@ class RAGQueryService:
             )
 
         answer_text = llm_out.text.strip()
-        referenced_ids = set(_CITATION_TAG_RE.findall(answer_text))
         abstained = any(phrase in answer_text.lower() for phrase in _ABSTENTION_PHRASES)
 
-        # If model answered without explicit [S#] tags and didn't abstain, append top cited IDs for traceability
-        if not abstained and not referenced_ids and raw_citations:
-            top_refs = "".join(f"[{c.source_id}]" for c in raw_citations[:2])
-            answer_text = f"{answer_text} {top_refs}"
-            referenced_ids = {c.source_id for c in raw_citations[:2]}
-
-        citations = [
-            AnswerCitation(
-                **{**c.__dict__, "referenced_in_answer": c.source_id in referenced_ids}
-            )
-            for c in raw_citations
-        ]
+        if abstained:
+            # Never display unused chunks or files when the model abstains
+            answer_text = _CITATION_TAG_RE.sub("", answer_text).strip()
+            citations: list[AnswerCitation] = []
+        else:
+            valid_ids = {c.source_id for c in raw_citations}
+            referenced_in_order = [
+                sid for sid in _CITATION_TAG_RE.findall(answer_text) if sid in valid_ids
+            ]
+            if referenced_in_order:
+                answer_text, citations = _filter_and_renumber_citations(
+                    answer_text, raw_citations, referenced_in_order
+                )
+            elif raw_citations:
+                # Model answered cleanly without writing [S#] tags; infer the actually used source(s)
+                inferred_ids = _infer_used_citation_ids(answer_text, raw_citations)
+                answer_text, citations = _filter_and_renumber_citations(
+                    answer_text, raw_citations, inferred_ids
+                )
+                if citations:
+                    tags = "".join(f"[{c.source_id}]" for c in citations)
+                    answer_text = f"{answer_text} {tags}"
+            else:
+                citations = []
 
         return AnswerResponse(
             question=cleaned_question,

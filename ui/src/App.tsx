@@ -679,7 +679,9 @@ export default function App() {
               className="cite-pill"
               title={`${cit.original_filename}${
                 cit.page_number ? ` · p.${cit.page_number}` : ""
-              }${cit.sheet_name ? ` · sheet:${cit.sheet_name}` : ""}`}
+              }${cit.sheet_name ? ` · sheet:${cit.sheet_name}` : ""}${
+                cit.accuracy_score ? ` · ${Math.round(cit.accuracy_score * 100)}% match` : ""
+              }`}
               onClick={() =>
                 openChunkInspector(
                   cit.document_id,
@@ -1093,6 +1095,12 @@ export default function App() {
                         </div>
                       );
                     }
+                    const usedCitations = (msg.citations || []).filter(
+                      (c) => c.referenced_in_answer !== false
+                    );
+                    const usedFileCount = new Set(
+                      usedCitations.map((c) => c.document_id)
+                    ).size;
                     return (
                       <div key={msg.id} className="msg-row msg-row-assistant">
                         <div className="assistant-avatar">D</div>
@@ -1104,7 +1112,7 @@ export default function App() {
                             </div>
                           )}
                           <div className="assistant-text">
-                            {renderCitedText(msg.content, msg.citations || [])}
+                            {renderCitedText(msg.content, usedCitations)}
                           </div>
 
                           {msg.warnings && msg.warnings.length > 0 && (
@@ -1114,7 +1122,7 @@ export default function App() {
                           )}
 
                           <div className="assistant-footer">
-                            {msg.citations && msg.citations.length > 0 && (
+                            {usedCitations.length > 0 && (
                               <button
                                 type="button"
                                 className="sources-toggle"
@@ -1126,8 +1134,10 @@ export default function App() {
                                 }
                               >
                                 <span>
-                                  {msg.citations.length} source
-                                  {msg.citations.length === 1 ? "" : "s"}
+                                  {usedCitations.length} used chunk
+                                  {usedCitations.length === 1 ? "" : "s"} ·{" "}
+                                  {usedFileCount} file
+                                  {usedFileCount === 1 ? "" : "s"}
                                 </span>
                                 <span>{isSourcesOpen ? "▴" : "▾"}</span>
                               </button>
@@ -1142,56 +1152,56 @@ export default function App() {
                             )}
                           </div>
 
-                          {isSourcesOpen &&
-                            msg.citations &&
-                            msg.citations.length > 0 && (
-                              <div className="sources-tray">
-                                {msg.citations.map((cit) => (
-                                  <button
-                                    key={cit.source_id}
-                                    type="button"
-                                    className={`source-card ${
-                                      cit.referenced_in_answer
-                                        ? "source-card-cited"
-                                        : ""
-                                    }`}
-                                    onClick={() =>
-                                      openChunkInspector(
-                                        cit.document_id,
-                                        cit.original_filename,
-                                        cit.chunk_id
-                                      )
-                                    }
-                                  >
-                                    <div className="source-card-head">
-                                      <span className="cite-pill static">
-                                        {cit.source_id}
+                          {isSourcesOpen && usedCitations.length > 0 && (
+                            <div className="sources-tray">
+                              {usedCitations.map((cit) => (
+                                <button
+                                  key={cit.source_id}
+                                  type="button"
+                                  className="source-card source-card-cited"
+                                  onClick={() =>
+                                    openChunkInspector(
+                                      cit.document_id,
+                                      cit.original_filename,
+                                      cit.chunk_id
+                                    )
+                                  }
+                                >
+                                  <div className="source-card-head">
+                                    <span className="cite-pill static">
+                                      {cit.source_id}
+                                    </span>
+                                    <strong>{cit.original_filename}</strong>
+                                    {typeof cit.accuracy_score === "number" &&
+                                      cit.accuracy_score > 0 && (
+                                        <span className="pill pill-ok">
+                                          {Math.round(cit.accuracy_score * 100)}% match
+                                        </span>
+                                      )}
+                                    {cit.page_number !== null && (
+                                      <span className="meta-tag">
+                                        p.{cit.page_number}
                                       </span>
-                                      <strong>{cit.original_filename}</strong>
-                                      {cit.page_number !== null && (
-                                        <span className="meta-tag">
-                                          p.{cit.page_number}
-                                        </span>
-                                      )}
-                                      {cit.sheet_name && (
-                                        <span className="meta-tag">
-                                          sheet:{cit.sheet_name}
-                                        </span>
-                                      )}
-                                      {cit.section_heading && (
-                                        <span className="meta-tag">
-                                          {cit.section_heading}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <p className="source-excerpt">
-                                      {cit.excerpt.slice(0, 200)}
-                                      {cit.excerpt.length > 200 ? "..." : ""}
-                                    </p>
-                                  </button>
-                                ))}
-                              </div>
-                            )}
+                                    )}
+                                    {cit.sheet_name && (
+                                      <span className="meta-tag">
+                                        sheet:{cit.sheet_name}
+                                      </span>
+                                    )}
+                                    {cit.section_heading && (
+                                      <span className="meta-tag">
+                                        {cit.section_heading}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="source-excerpt">
+                                    {cit.excerpt.slice(0, 200)}
+                                    {cit.excerpt.length > 200 ? "..." : ""}
+                                  </p>
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </div>
                     );

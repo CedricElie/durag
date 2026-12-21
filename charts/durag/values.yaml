@@ -183,6 +183,7 @@ query:
   llmNumCtx: 4096
   maxContextChars: 6000
   minRetrievalScore: "0.002"
+  minChunkAccuracy: "0.90"
   allowExternalLlm: false # Must be explicitly set true before enabling openai backend (WBS 6.9)
   image:
     repository: "durag/durag"

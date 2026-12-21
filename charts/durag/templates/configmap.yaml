@@ -32,5 +32,6 @@ data:
   DURAG_LLM_NUM_CTX: {{ .Values.query.llmNumCtx | default 4096 | quote }}
   DURAG_LLM_MAX_CONTEXT_CHARS: {{ .Values.query.maxContextChars | default 6000 | quote }}
   DURAG_MIN_RETRIEVAL_SCORE: {{ .Values.query.minRetrievalScore | default "0.002" | quote }}
+  DURAG_MIN_CHUNK_ACCURACY: {{ .Values.query.minChunkAccuracy | default "0.90" | quote }}
   DURAG_ALLOW_EXTERNAL_LLM: {{ .Values.query.allowExternalLlm | default false | quote }}
   DURAG_QUERY_API_URL: {{ printf "http://%s-query:%s" (include "durag.fullname" .) (.Values.query.service.port | default 8001 | toString) | quote }}
