@@ -326,7 +326,7 @@ helm test durag -n durag --logs
 
 # Package locally or install published OCI release (GHCR)
 helm package ./charts/durag --destination ./dist/
-helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 1.0.0 -n durag -f ./charts/durag/values-local.yaml
+helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag --version 1.0.1 -n durag -f ./charts/durag/values-local.yaml
 ```
 
 ---

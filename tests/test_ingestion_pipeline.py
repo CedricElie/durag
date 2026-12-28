@@ -585,6 +585,51 @@ class TestIngestionServiceAndConsumer(unittest.TestCase):
         self.assertIsNotNone(reupload.document_id)
         self.assertNotEqual(reupload.document_id, first.document_id)
 
+    def test_ensure_jetstream_stream_creates_missing_stream_and_is_idempotent(self) -> None:
+        import asyncio
+
+        from durag.worker.consumer import ensure_jetstream_stream
+
+        class _FakeNotFoundError(Exception):
+            code = 404
+            err_code = 10059
+
+        class _FakeJetStream:
+            def __init__(self) -> None:
+                self.streams: dict[str, list[str]] = {}
+                self.add_calls = 0
+
+            async def stream_info(self, name: str) -> dict[str, Any]:
+                if name not in self.streams:
+                    raise _FakeNotFoundError("stream not found")
+                return {"name": name, "subjects": self.streams[name]}
+
+            async def add_stream(self, config: Any = None, **kwargs: Any) -> dict[str, Any]:
+                self.add_calls += 1
+                name = getattr(config, "name", None) or kwargs["name"]
+                subjects = list(getattr(config, "subjects", None) or kwargs["subjects"])
+                self.streams[name] = subjects
+                return {"name": name, "subjects": subjects}
+
+        js = _FakeJetStream()
+        created = asyncio.run(
+            ensure_jetstream_stream(
+                js, stream_name="DURAG_DOCUMENTS", subject="durag.documents.events"
+            )
+        )
+        self.assertTrue(created)
+        self.assertEqual(js.add_calls, 1)
+        self.assertEqual(js.streams["DURAG_DOCUMENTS"], ["durag.documents.events"])
+
+        # Second call sees the existing stream and does not recreate it
+        created_again = asyncio.run(
+            ensure_jetstream_stream(
+                js, stream_name="DURAG_DOCUMENTS", subject="durag.documents.events"
+            )
+        )
+        self.assertFalse(created_again)
+        self.assertEqual(js.add_calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

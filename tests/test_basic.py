@@ -8,8 +8,8 @@ from durag.version import __version__ as version_var
 class TestDuragPackage(unittest.TestCase):
     def test_version(self):
         """Verify package version is set."""
-        self.assertEqual(__version__, "1.0.0")
-        self.assertEqual(version_var, "1.0.0")
+        self.assertEqual(__version__, "1.0.1")
+        self.assertEqual(version_var, "1.0.1")
 
     def test_cli_import(self):
         """Verify CLI entrypoint is importable."""

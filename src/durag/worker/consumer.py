@@ -350,6 +350,62 @@ def _touch_heartbeat(path: Path = HEALTH_HEARTBEAT_PATH) -> None:
         pass
 
 
+async def ensure_jetstream_stream(
+    js: Any,
+    *,
+    stream_name: str,
+    subject: str,
+) -> bool:
+    """Idempotently ensure the JetStream stream exists before subscribing.
+
+    Eliminates fresh-install Helm `--wait` deadlocks where `durag-event-consumer`
+    starts before the `post-install` `nats-init` Job has created the stream.
+    Returns True if the stream was created, False if it already existed.
+    """
+    try:
+        await js.stream_info(stream_name)
+        return False
+    except Exception as exc:
+        err_code = getattr(exc, "err_code", None)
+        code = getattr(exc, "code", None)
+        msg = str(exc).lower()
+        is_not_found = (
+            err_code == 10059
+            or code == 404
+            or "stream not found" in msg
+            or exc.__class__.__name__ == "NotFoundError"
+        )
+        if not is_not_found:
+            raise
+
+    logger.warning(
+        "JetStream stream '%s' not found yet; creating durable file-backed stream for subject '%s'...",
+        stream_name,
+        subject,
+    )
+    try:
+        from nats.js.api import DiscardPolicy, RetentionPolicy, StorageType, StreamConfig
+
+        stream_cfg: Any = StreamConfig(
+            name=stream_name,
+            subjects=[subject],
+            storage=StorageType.FILE,
+            retention=RetentionPolicy.LIMITS,
+            discard=DiscardPolicy.OLD,
+        )
+        await js.add_stream(config=stream_cfg)
+    except ImportError:
+        await js.add_stream(name=stream_name, subjects=[subject])
+    except Exception as exc:
+        # Handle benign race if nats-init Job created the stream concurrently
+        if "already in use" in str(exc).lower() or "already exists" in str(exc).lower():
+            await js.stream_info(stream_name)
+            return False
+        raise
+    logger.info("Created JetStream stream '%s' for subject '%s'.", stream_name, subject)
+    return True
+
+
 async def run_worker_forever(settings: DuragSettings | None = None) -> None:
     """Connect to NATS JetStream and continuously consume MinIO object events."""
     import nats
@@ -390,25 +446,49 @@ async def run_worker_forever(settings: DuragSettings | None = None) -> None:
             pass
 
     logger.info("Connecting to NATS at %s ...", cfg.nats_url)
-    nc = await nats.connect(
-        servers=[cfg.nats_url],
-        name=cfg.nats_consumer_name,
-        max_reconnect_attempts=-1,
-        reconnect_time_wait=2,
-    )
-    js = nc.jetstream()
+    nc = None
+    sub = None
+    while not stop_event.is_set():
+        try:
+            if nc is None or nc.is_closed:
+                nc = await nats.connect(
+                    servers=[cfg.nats_url],
+                    name=cfg.nats_consumer_name,
+                    max_reconnect_attempts=-1,
+                    reconnect_time_wait=2,
+                )
+            js = nc.jetstream()
+            await ensure_jetstream_stream(
+                js,
+                stream_name=cfg.nats_stream,
+                subject=cfg.nats_subject,
+            )
+            sub = await js.pull_subscribe(
+                subject=cfg.nats_subject,
+                durable=cfg.nats_consumer_name,
+                stream=cfg.nats_stream,
+                config=ConsumerConfig(
+                    durable_name=cfg.nats_consumer_name,
+                    ack_policy=AckPolicy.EXPLICIT,
+                    deliver_policy=DeliverPolicy.ALL,
+                    max_deliver=5,
+                ),
+            )
+            break
+        except Exception as exc:
+            logger.warning(
+                "Waiting for NATS JetStream stream '%s' at %s (%s); retrying in 2s...",
+                cfg.nats_stream,
+                cfg.nats_url,
+                exc,
+            )
+            await asyncio.sleep(2)
 
-    sub = await js.pull_subscribe(
-        subject=cfg.nats_subject,
-        durable=cfg.nats_consumer_name,
-        stream=cfg.nats_stream,
-        config=ConsumerConfig(
-            durable_name=cfg.nats_consumer_name,
-            ack_policy=AckPolicy.EXPLICIT,
-            deliver_policy=DeliverPolicy.ALL,
-            max_deliver=5,
-        ),
-    )
+    if stop_event.is_set() or sub is None or nc is None:
+        if nc is not None and not nc.is_closed:
+            await nc.drain()
+        return
+
     logger.info(
         "Subscribed to JetStream stream=%s subject=%s durable=%s",
         cfg.nats_stream,

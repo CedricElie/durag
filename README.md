@@ -2,7 +2,7 @@
 
 **durag** is a private, long-lived, knowledge base for operational documents. It collects supported PDF, Word, and Excel documents from email attachments and manual uploads, preserves their provenance, and makes them searchable for cited answers and summaries.
 
-> **Status (`v1.0.0`):** Ready for self-hosted local & Kubernetes deployment — **Phases 0–7** and **WBS 8.1 (Document Deletion)** are complete: Kind/Kubernetes Helm packaging, MinIO/Silo archival, PostgreSQL 18 + `pgvector` HNSW + `tsvector` hybrid RRF search, NATS JetStream event pipeline, PDF/DOCX/XLSX parsing (owner-password unlock, streaming large-PDF support, pluggable Docling adapter), multilingual ONNX embeddings (`paraphrase-multilingual-MiniLM-L12-v2`) + ONNX cross-encoder reranking (`ms-marco-MiniLM-L-6-v2`), `±1` neighbor chunk context expansion, in-cluster autonomous Ollama LLM (`qwen2.5:3b`, zero cloud APIs required), typo-tolerant & folder-aware RAG with used-only citations and `< 40%` very-low certainty labeling, optional email polling (disabled by default), and a clean white conversational Web UI with persistent chat history, Knowledge Base folders, drag-and-drop uploads, and permanent document deletion/replacement. Remaining **Phase 8** observability & operational hardening tasks are tracked in [docs/wbs.md](docs/wbs.md). Do not commit plaintext credentials or private documents to this repository.
+> **Status (`v1.0.1`):** Ready for self-hosted local & Kubernetes deployment — **Phases 0–7** and **WBS 8.1 (Document Deletion)** are complete: Kind/Kubernetes Helm packaging, MinIO/Silo archival, PostgreSQL 18 + `pgvector` HNSW + `tsvector` hybrid RRF search, self-bootstrapping NATS JetStream event pipeline, PDF/DOCX/XLSX parsing (owner-password unlock, streaming large-PDF support, pluggable Docling adapter), multilingual ONNX embeddings (`paraphrase-multilingual-MiniLM-L12-v2`) + ONNX cross-encoder reranking (`ms-marco-MiniLM-L-6-v2`), `±1` neighbor chunk context expansion, in-cluster autonomous Ollama LLM (`qwen2.5:3b`, zero cloud APIs required), typo-tolerant & folder-aware RAG with used-only citations and `< 40%` very-low certainty labeling, optional email polling (disabled by default), and a clean white conversational Web UI with persistent chat history, Knowledge Base folders, drag-and-drop uploads, and permanent document deletion/replacement. Remaining **Phase 8** observability & operational hardening tasks are tracked in [docs/wbs.md](docs/wbs.md). Do not commit plaintext credentials or private documents to this repository.
 
 ## Key capabilities
 
@@ -78,10 +78,10 @@ helm dependency build ./charts/durag
 ./scripts/validate.sh
 
 # 4. Build and push the backend and Web UI container images to the local Kind registry
-docker build -t localhost:5001/durag:1.0.0 .
-docker push localhost:5001/durag:1.0.0
-docker build -t localhost:5001/durag-ui:1.0.0 ./ui
-docker push localhost:5001/durag-ui:1.0.0
+docker build -t localhost:5001/durag:1.0.1 .
+docker push localhost:5001/durag:1.0.1
+docker build -t localhost:5001/durag-ui:1.0.1 ./ui
+docker push localhost:5001/durag-ui:1.0.1
 
 # 5. Deploy durag (MinIO/Silo, PostgreSQL/pgvector, NATS, Embedding Service, Ollama LLM, Query Service, Ingestion API, Event Consumer, Web UI, Backups)
 helm upgrade --install durag ./charts/durag \
@@ -145,7 +145,7 @@ Each SemVer tag (`vX.Y.Z`) automatically publishes a packaged chart to GitHub Re
 
 ```bash
 helm upgrade --install durag oci://ghcr.io/cedricelie/charts/durag \
-  --version 1.0.0 \
+  --version 1.0.1 \
   --namespace durag \
   --create-namespace \
   -f ./charts/durag/values-local.yaml \

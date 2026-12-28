@@ -20,8 +20,8 @@ param(
     [int]$HttpPort = $(if ($env:HTTP_PORT) { [int]$env:HTTP_PORT } else { 8088 }),
     [ValidateRange(1, 65535)]
     [int]$HttpsPort = $(if ($env:HTTPS_PORT) { [int]$env:HTTPS_PORT } else { 8443 }),
-    [string]$ImageTag = $(if ($env:DURAG_IMAGE_TAG) { $env:DURAG_IMAGE_TAG } else { '1.0.0' }),
-    [string]$Timeout = '5m',
+    [string]$ImageTag = $(if ($env:DURAG_IMAGE_TAG) { $env:DURAG_IMAGE_TAG } else { '1.0.1' }),
+    [string]$Timeout = '15m',
     [switch]$WithIngress,
     [switch]$SkipBootstrap,
     [switch]$BuildImage,
@@ -280,6 +280,7 @@ Write-Host "    Namespace: $Namespace"
 Write-Host "    Release:   $ReleaseName"
 Write-Host ''
 Write-Host 'Useful port-forward commands:'
+Write-Host "  Web UI:        kubectl port-forward -n $Namespace svc/${ReleaseName}-ui 3000:3000"
 Write-Host "  MinIO Console: kubectl port-forward -n $Namespace svc/${ReleaseName}-minio-console 9001:9001"
 Write-Host "  MinIO S3 API:  kubectl port-forward -n $Namespace svc/${ReleaseName}-minio 9000:9000"
 Write-Host "  PostgreSQL:    kubectl port-forward -n $Namespace svc/${ReleaseName}-postgresql 5432:5432"
